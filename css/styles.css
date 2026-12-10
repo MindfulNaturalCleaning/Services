@@ -542,12 +542,10 @@ label .adm-hint { margin-bottom: 0; }
 
 .adm-steps { margin: 0 0 1.1rem; padding-left: 1.3rem; display: grid; gap: .7rem; font-size: .95rem; }
 .adm-steps li::marker { font-weight: 700; color: var(--moss); }
-.adm-code { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; }
-.adm-code code {
-  flex: 1 1 260px; min-width: 0; padding: .6rem .8rem; overflow-wrap: anywhere; user-select: all;
-  font: 600 .9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: var(--cream); border: 1.5px solid var(--line); border-radius: 10px; color: var(--forest);
-}
+.adm-on { display: flex; align-items: center; gap: .5rem; margin: 0 0 1rem; font-weight: 700; color: var(--moss); }
+.adm-on svg { width: 1.3rem; height: 1.3rem; padding: .2rem; border-radius: 50%; background: var(--sage); }
+.adm-problems { margin: -.5rem 0 1rem; padding-left: 1.2rem; display: grid; gap: .4rem; font-size: .9rem; color: var(--muted); }
+.adm-notify__count { margin: .75rem 0 0; }
 .adm-notify__btns { display: flex; flex-wrap: wrap; gap: .6rem; }
 .adm-notify__btns .btn { padding: .7rem 1.2rem; font-size: .95rem; }
 .adm-notify__msg { min-height: 1.4em; margin: .75rem 0 0; font-weight: 600; font-size: .95rem; color: var(--moss); }

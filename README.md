@@ -37,23 +37,40 @@ linked from the public site.
 
 ### Phone notifications for quote requests
 
-The **Phone notifications** section of the admin page sends a notification to
-chosen phones whenever someone requests a quote, using the free **ntfy** app
-(iPhone and Android, no account needed). **Set up phone notifications** makes a
-long private code; on each phone, install ntfy, tap **+**, enter the code as the
-topic and subscribe, then use **Send a test**. Only phones subscribed to the
-code get notifications, and the code is only shown on the admin page.
+Staff can get a notification on their phone the moment someone requests a
+quote, the same way the Horses Tour site sends alerts. On the **Website
+details** tab, **Turn on notifications for this phone** makes the phone ask
+"Allow notifications?". After that, every quote request shows up as a
+notification (name, service, type of space and area, never the customer's
+phone or email), and tapping it opens the quote requests.
 
-- **New code** stops every phone set up so far (for a lost phone or someone who
-  shouldn't get them any more); set up the right phones again with the new code.
-- **Turn off** stops notifications altogether. On a single phone, unsubscribe in
-  the ntfy app.
-- A notification shows the customer's name, service, type of space and area
-  (not their phone number or email). Tapping it opens the manager page.
-- It goes through the public ntfy.sh service, which passes along those few
-  details. The quote email is still sent as before.
+- Only someone signed in to the staff page can turn notifications on. Each
+  phone turns them on for itself. **Lock** (or **Turn off for this phone**)
+  stops them on that phone.
+- **iPhone:** notifications only work from the Home Screen. In Safari tap
+  Share > Add to Home Screen, open **Mindful Staff** from the Home Screen,
+  sign in, then turn notifications on. **Android:** works straight from Chrome.
+- **Send a test** sends a test to every phone with notifications on.
+- Phones are listed on the sheet's **Alert Phones** tab. Phones that stop
+  accepting notifications are removed automatically. The quote email is still
+  sent as before.
 
-The code is kept in Script Properties as `NOTIFY_TOPIC`.
+**One-time setup (Firebase, free).** Notifications go through Firebase Cloud
+Messaging, which needs three Script Properties in this site's Google script.
+The Horses Tour script already has all three, so the quickest way is to copy
+them from its Script Properties. Or make a new Firebase project:
+
+1. In the Firebase console (console.firebase.google.com) create a project, then
+   **Project settings > General > Your apps > Add app > Web**. Copy the
+   `firebaseConfig` block into the property `FIREBASE_WEB_CONFIG`.
+2. **Project settings > Cloud Messaging > Web Push certificates > Generate key
+   pair.** Copy the key pair into `FIREBASE_VAPID_KEY`.
+3. **Project settings > Service accounts > Generate new private key.** Open the
+   downloaded .json file and paste all of it into `FIREBASE_SERVICE_ACCOUNT`.
+   Keep this one secret.
+4. In the script editor, choose `authorizeAll` and click Run (approve what it
+   asks), deploy a new version, then choose `sendTestAlert` and Run to check
+   the settings.
 
 If the page can't reach the Google script, it offers a **preview mode** that
 keeps changes in that browser only. That is how the page works in a preview

@@ -18,8 +18,12 @@
  *      background and gallery pictures) and upload pictures to Google Drive.
  *      Uses ADMIN_PASSCODE from Script Properties, or MANAGER_PASSCODE if that
  *      is not set.
- *   6. Phone notifications: sends a notification through the free ntfy app to
- *      the phones set up on the admin page whenever a quote request arrives.
+ *   6. Phone notifications: when a quote request arrives, sends a
+ *      notification through Firebase Cloud Messaging to every phone that
+ *      turned notifications on from the signed-in staff page. Needs three
+ *      Script Properties (see "Phone notifications" further down):
+ *      FIREBASE_WEB_CONFIG, FIREBASE_VAPID_KEY and FIREBASE_SERVICE_ACCOUNT.
+ *      Run sendTestAlert() to check them.
  *
  * Setup steps are in README.md.
  */
@@ -46,11 +50,10 @@ var PICTURE_FOLDER = 'Website pictures';
 var MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 var PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
-// Phone notifications go through ntfy (free app, no account). Phones subscribe
-// to a long random code (the "topic") shown only on the admin page, kept in
-// Script Properties as NOTIFY_TOPIC. Notifications carry the customer's name,
-// service and area, never their phone number or email.
-var NTFY_SERVER = 'https://ntfy.sh';
+// Phones that turned on notifications from the staff page. Notifications carry
+// the customer's name, service and area, never their phone number or email.
+var ALERTS_TAB = 'Alert Phones';
+var ALERTS_HEADINGS = ['Token', 'Device', 'Added', 'Last seen'];
 
 var REVIEWS_TAB = 'Reviews';
 var REVIEW_HEADINGS = ['Date', 'Name', 'Rating', 'Review', 'Show'];
@@ -84,6 +87,8 @@ function doPost(e) {
 
   if (p.form === 'manager') return reply(managerAction(p));
   if (p.form === 'admin') return reply(adminAction(p));
+  // A phone's own token is enough to stop its notifications (used by Lock).
+  if (p.form === 'alerts-off') return reply(alertsOff(p));
   return reply(p.form === 'reviews' ? saveReview(p) : sendQuote(p));
 }
 
@@ -143,9 +148,10 @@ function sendQuote(p) {
   // A notification problem must not turn a delivered request into an error.
   try {
     var summary = [clean(p.service, 80), clean(p.property, 40), clean(p.area, 80)].filter(function (v) { return v; }).join(' · ');
-    pushNotification('New quote request from ' + name, (summary || 'Open the manager page to see the details.') + '\nTap to open quote requests.');
+    var result = sendAlerts([{ title: 'New quote request from ' + name, body: summary || 'Tap to see the details.', url: MANAGER_PAGE_URL }]);
+    if (result.error) console.error('Phone notifications not sent: ' + result.error);
   } catch (err) {
-    console.error('Could not send the phone notification: ' + err);
+    console.error('Could not send the phone notifications: ' + err);
   }
 
   return { ok: true };
@@ -446,16 +452,9 @@ function adminAction(p) {
     case 'get': return { ok: true, settings: readSettings() };
     case 'save': return saveSettings(p.settings);
     case 'upload': return uploadPicture(p);
-    case 'notify-get': return { ok: true, topic: notifyTopic() };
-    case 'notify-on': return { ok: true, topic: newNotifyTopic() };
-    case 'notify-off':
-      PropertiesService.getScriptProperties().deleteProperty('NOTIFY_TOPIC');
-      return { ok: true, topic: '' };
-    case 'notify-test':
-      if (!notifyTopic()) return { ok: false, error: 'Phone notifications are turned off.' };
-      return pushNotification('Test notification', 'Quote requests from the website will show up like this.\nTap to open quote requests.')
-        ? { ok: true }
-        : { ok: false, error: 'The notification service didn’t accept it. Try again in a minute.' };
+    case 'alerts-config': return alertsConfig();
+    case 'alerts-on': return alertsOn(p);
+    case 'alerts-test': return alertsTest();
     default: return { ok: false, error: 'Unknown action.' };
   }
 }
@@ -468,40 +467,234 @@ function authorizeAll() {
   SpreadsheetApp.getActiveSpreadsheet().getName();
   MailApp.getRemainingDailyQuota();
   DriveApp.getRootFolder().getName();
-  UrlFetchApp.getRequest(NTFY_SERVER);
+  UrlFetchApp.getRequest('https://oauth2.googleapis.com/token');
   console.log('All permissions are approved.');
 }
 
-/* ---------- phone notifications ---------- */
+/* ---------- phone notifications (Firebase Cloud Messaging) ---------- */
+// On the signed-in staff page, "Turn on notifications for this phone" makes
+// the phone ask "Allow notifications?". Its address (a token) is kept on the
+// Alert Phones tab, and each quote request is sent to every phone there.
+//
+// Script Properties (Project Settings > Script Properties):
+//   FIREBASE_WEB_CONFIG      - the firebaseConfig block from Firebase
+//                              (Project settings > General > Your apps)
+//   FIREBASE_VAPID_KEY       - Project settings > Cloud Messaging > Web
+//                              Push certificates > Key pair
+//   FIREBASE_SERVICE_ACCOUNT - everything in the private key file from
+//                              Project settings > Service accounts >
+//                              Generate new private key (keep it secret)
 
-function notifyTopic() {
-  return PropertiesService.getScriptProperties().getProperty('NOTIFY_TOPIC') || '';
+// Forgives stray spaces or lower case in the property's name.
+function scriptProperty(name) {
+  var props = PropertiesService.getScriptProperties();
+  var exact = props.getProperty(name);
+  if (exact != null) return String(exact).trim();
+  var match = props.getKeys().filter(function (k) { return k.trim().toUpperCase() === name; })[0];
+  return match ? String(props.getProperty(match)).trim() : '';
 }
 
-// A new code replaces the old one, so phones subscribed to the old code stop
-// getting notifications.
-function newNotifyTopic() {
-  var topic = 'mncs-' + Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
-  PropertiesService.getScriptProperties().setProperty('NOTIFY_TOPIC', topic);
-  return topic;
-}
-
-// Sends one notification to every phone subscribed to the code. Tapping it
-// opens the manager page. Returns false when it couldn't be sent.
-function pushNotification(title, message) {
-  var topic = notifyTopic();
-  if (!topic) return false;
-  var res = UrlFetchApp.fetch(NTFY_SERVER, {
-    method: 'post',
-    contentType: 'application/json',
-    muteHttpExceptions: true,
-    payload: JSON.stringify({ topic: topic, title: title, message: message, tags: ['broom'], priority: 4, click: MANAGER_PAGE_URL })
-  });
-  if (res.getResponseCode() >= 300) {
-    console.error('ntfy refused the notification: ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200));
-    return false;
+// Firebase shows the web config as JavaScript (`apiKey: "..."`), not JSON,
+// so either is accepted.
+function parseLooseObject(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    var out = {};
+    var re = /([A-Za-z_]+)\s*:\s*["']([^"']*)["']/g;
+    var m;
+    while ((m = re.exec(text))) out[m[1]] = m[2];
+    return Object.keys(out).length ? out : null;
   }
-  return true;
+}
+
+// What the staff page needs to sign a phone up (all of it is public), or the
+// setup problems when it isn't ready.
+function alertsConfig() {
+  var problems = alertsSetupProblems();
+  if (problems.length) return { ok: true, config: null, problems: problems, phones: alertPhoneCount() };
+  var config = parseLooseObject(scriptProperty('FIREBASE_WEB_CONFIG'));
+  return {
+    ok: true,
+    config: {
+      apiKey: config.apiKey,
+      authDomain: config.authDomain,
+      projectId: config.projectId,
+      messagingSenderId: config.messagingSenderId,
+      appId: config.appId
+    },
+    vapidKey: scriptProperty('FIREBASE_VAPID_KEY'),
+    phones: alertPhoneCount()
+  };
+}
+
+function alertsSetupProblems() {
+  var problems = [];
+  var config = parseLooseObject(scriptProperty('FIREBASE_WEB_CONFIG')) || {};
+  var missing = ['apiKey', 'projectId', 'messagingSenderId', 'appId'].filter(function (k) { return !config[k]; });
+  if (missing.length) problems.push('FIREBASE_WEB_CONFIG is missing or incomplete. Paste the whole firebaseConfig block from Firebase > Project settings > General > Your apps.');
+  if (!/^[A-Za-z0-9_-]{60,}$/.test(scriptProperty('FIREBASE_VAPID_KEY'))) problems.push('FIREBASE_VAPID_KEY is missing or not a key pair. Copy the Key pair from Firebase > Project settings > Cloud Messaging > Web Push certificates.');
+  var account = parseLooseObject(scriptProperty('FIREBASE_SERVICE_ACCOUNT')) || {};
+  if (!account.project_id || !account.client_email || !account.private_key) problems.push('FIREBASE_SERVICE_ACCOUNT is missing or incomplete. Paste everything from the downloaded private key .json file, from the first { to the last }.');
+  return problems;
+}
+
+function alertsTab() {
+  var book = SpreadsheetApp.getActiveSpreadsheet();
+  var tab = book.getSheetByName(ALERTS_TAB);
+  if (tab) return tab;
+  tab = book.insertSheet(ALERTS_TAB, book.getSheets().length);
+  tab.getRange(1, 1, 1, ALERTS_HEADINGS.length).setValues([ALERTS_HEADINGS]).setFontWeight('bold');
+  tab.setFrozenRows(1);
+  return tab;
+}
+
+function alertPhoneCount() {
+  var tab = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ALERTS_TAB);
+  return tab ? Math.max(tab.getLastRow() - 1, 0) : 0;
+}
+
+// Adds this phone (or refreshes its Last seen). A phone that got a new token
+// stops using the old one.
+function alertsOn(p) {
+  var token = clean(p.token, 4096);
+  if (!token) return { ok: false, error: 'The phone didn’t give an address for notifications. Try again.' };
+  return withLock(function () {
+    var tab = alertsTab();
+    var row = findRow(tab, 1, token);
+    if (row) tab.getRange(row, 4).setValue(new Date());
+    else tab.appendRow([token, plainText(p.device, 60), new Date(), new Date()]);
+    var old = clean(p.oldToken, 4096);
+    if (old && old !== token) removeAlertTokens([old]);
+    return { ok: true, phones: alertPhoneCount() };
+  });
+}
+
+function alertsOff(p) {
+  var token = clean(p.token, 4096);
+  if (!token) return { ok: true };
+  withLock(function () { removeAlertTokens([token]); });
+  return { ok: true };
+}
+
+function removeAlertTokens(tokens) {
+  var tab = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ALERTS_TAB);
+  if (!tab || !tokens.length || tab.getLastRow() < 2) return;
+  var values = tab.getRange(2, 1, tab.getLastRow() - 1, 1).getValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (tokens.indexOf(String(values[i][0])) >= 0) tab.deleteRow(i + 2);
+  }
+}
+
+function alertsTest() {
+  var problems = alertsSetupProblems();
+  if (problems.length) return { ok: false, error: problems[0] };
+  var result = sendAlerts([{ title: 'Notifications are working', body: 'New quote requests will show up like this. Tap to open quote requests.', url: MANAGER_PAGE_URL }]);
+  if (result.error) return { ok: false, error: result.error };
+  if (!result.sent) return { ok: false, error: 'No phones have notifications turned on yet.' };
+  return { ok: true, sent: result.sent };
+}
+
+// Run this by hand from the Apps Script editor (choose sendTestAlert, then
+// Run) to check the Firebase settings and send a test to every phone.
+function sendTestAlert() {
+  var problems = alertsSetupProblems();
+  if (problems.length) {
+    problems.forEach(function (p) { console.log('Fix: ' + p); });
+    throw new Error(problems.length + ' thing(s) to fix. See the lines above.');
+  }
+  var result = sendAlerts([{ title: 'Notifications are working', body: 'New quote requests will show up like this.', url: MANAGER_PAGE_URL }]);
+  if (result.error) throw new Error(result.error);
+  console.log('Sent to ' + result.sent + ' phone(s); removed ' + result.removed + ' that turned notifications off.');
+  if (!result.sent && !result.removed) console.log('No phones yet. Turn notifications on from the staff page, then run this again.');
+}
+
+// A short-lived Google sign-in for sending through Firebase, made from the
+// service account's private key.
+function fcmAccessToken(account) {
+  var cache = CacheService.getScriptCache();
+  var cached = cache.get('FCM_ACCESS_TOKEN');
+  if (cached) return cached;
+  var now = Math.floor(Date.now() / 1000);
+  var encode = function (obj) { return Utilities.base64EncodeWebSafe(JSON.stringify(obj)).replace(/=+$/, ''); };
+  var unsigned = encode({ alg: 'RS256', typ: 'JWT' }) + '.' + encode({
+    iss: account.client_email,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600
+  });
+  var signature = Utilities.base64EncodeWebSafe(Utilities.computeRsaSha256Signature(unsigned, account.private_key)).replace(/=+$/, '');
+  var res = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+    method: 'post',
+    payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: unsigned + '.' + signature },
+    muteHttpExceptions: true
+  });
+  var data = JSON.parse(res.getContentText() || '{}');
+  if (!data.access_token) throw new Error('Firebase sign-in failed: ' + res.getContentText().slice(0, 300));
+  cache.put('FCM_ACCESS_TOKEN', data.access_token, 3000);
+  return data.access_token;
+}
+
+// Sends each alert ({ title, body, url }) to every phone on the Alert Phones
+// tab, and forgets phones that have turned notifications off.
+function sendAlerts(alerts) {
+  var account = parseLooseObject(scriptProperty('FIREBASE_SERVICE_ACCOUNT'));
+  if (!account || !account.private_key || !account.client_email || !account.project_id) {
+    return { sent: 0, removed: 0, error: 'FIREBASE_SERVICE_ACCOUNT isn’t set.' };
+  }
+  var tab = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ALERTS_TAB);
+  if (!tab || tab.getLastRow() < 2) return { sent: 0, removed: 0 };
+  var tokens = tab.getRange(2, 1, tab.getLastRow() - 1, 1).getValues()
+    .map(function (r) { return String(r[0]).trim(); })
+    .filter(function (t) { return t; });
+  if (!tokens.length) return { sent: 0, removed: 0 };
+
+  var accessToken = fcmAccessToken(account);
+  var url = 'https://fcm.googleapis.com/v1/projects/' + account.project_id + '/messages:send';
+  var requests = [];
+  var sentTo = [];
+  alerts.forEach(function (alert, n) {
+    tokens.forEach(function (token) {
+      sentTo.push(token);
+      requests.push({
+        url: url,
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + accessToken },
+        muteHttpExceptions: true,
+        payload: JSON.stringify({
+          message: {
+            token: token,
+            // Shown by the website's service worker (alerts-sw.js).
+            data: { title: alert.title, body: alert.body, url: alert.url, tag: 'mncs-' + Date.now() + '-' + n },
+            webpush: { headers: { Urgency: 'high', TTL: '86400' } }
+          }
+        })
+      });
+    });
+  });
+
+  var gone = [];
+  var sent = 0;
+  for (var i = 0; i < requests.length; i += 50) {
+    UrlFetchApp.fetchAll(requests.slice(i, i + 50)).forEach(function (res, j) {
+      var code = res.getResponseCode();
+      if (code === 200) { sent++; return; }
+      var text = res.getContentText();
+      // The phone turned notifications off or its token is no good: forget it.
+      if (code === 404 || /UNREGISTERED|SENDER_ID_MISMATCH|registration token is not a valid/i.test(text)) gone.push(sentTo[i + j]);
+      else console.error('Notification failed (' + code + '): ' + text.slice(0, 300));
+    });
+  }
+  if (gone.length) {
+    var lock = LockService.getScriptLock();
+    if (lock.tryLock(5000)) {
+      try { removeAlertTokens(gone); } finally { lock.releaseLock(); }
+    }
+  }
+  return { sent: sent, removed: gone.length };
 }
 
 // Where each website detail lives: { key: { tab, column } }, column 0 when the

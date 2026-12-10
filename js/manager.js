@@ -171,7 +171,18 @@
     button.disabled = false;
   });
 
-  $('#lock').addEventListener('click', () => signOut('', true));
+  // Lock signs out of both staff tabs and stops phone notifications on this
+  // phone (turned on from the Website details tab).
+  $('#lock').addEventListener('click', () => {
+    try {
+      const token = localStorage.getItem('mncs-alerts-token');
+      if (token && CFG.scriptUrl) {
+        localStorage.removeItem('mncs-alerts-token');
+        fetch(CFG.scriptUrl, { method: 'POST', body: new URLSearchParams({ form: 'alerts-off', token }), keepalive: true }).catch(() => {});
+      }
+    } catch (e) { /* storage blocked: nothing stored */ }
+    signOut('', true);
+  });
   $('#refresh').addEventListener('click', () => load());
 
   // Pick up changes made on another device when the page comes back into view.

@@ -134,7 +134,6 @@
     if (everywhere) store.clearAll(); else store.clear();
     $('#editor').innerHTML = '';
     $('#notify').innerHTML = '';
-    notifyTopic = null;
     showLogin(text);
   }
 
@@ -175,7 +174,11 @@
     renderNotify();
   });
 
-  $('#lock').addEventListener('click', () => signOut('', true));
+  // Lock signs out of both staff tabs and stops notifications on this phone.
+  $('#lock').addEventListener('click', () => {
+    forgetPhone();
+    signOut('', true);
+  });
 
   async function start() {
     preview = false;
@@ -529,131 +532,211 @@
   }, true);
 
   /* ---------- phone notifications ---------- */
+  // Works like the Horses Tour alerts: "Turn on notifications for this phone"
+  // makes the phone ask to allow notifications, then signs it up with Firebase
+  // Cloud Messaging and hands its address (a token) to the Google script, which
+  // sends each new quote request to every phone signed up. Only someone signed
+  // in here can turn them on. iPhones need the page added to the Home Screen.
 
-  // The ntfy code phones subscribe to: '' when off, null while unknown.
-  let notifyTopic = null;
-  let notifyMsg = null; // { text, isError }
-  let notifyBusy = false;
-  let armed = '';       // a Turn off / New code button waiting for its second tap
-  let armTimer = 0;
+  const FIREBASE_VERSION = '10.12.2';
+  const ALERT_TOKEN_KEY = 'mncs-alerts-token';
+  const ALERT_CHECKED_KEY = 'mncs-alerts-checked';
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
 
-  const NOTIFY_HELP = 'Get a notification on your phone the moment someone requests a quote. It only goes to phones set up here, using the free ntfy app.';
+  let alertSetup = null; // { config, vapidKey } from the script, or null when not set up
+  let alertProblems = [];
+  let alertPhones = 0;
+  let alertLoaded = false;
+  let alertBusy = false;
+  let alertMsg = null;   // { text, isError }
+
+  const readKey = (key) => { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } };
+  const writeKey = (key, value) => {
+    try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch (e) { /* storage blocked */ }
+  };
+
+  const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isInstalled = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+
+  // 'ok', 'install' (iPhone: add to Home Screen first) or 'unsupported'.
+  function alertsSupport() {
+    if ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window) return 'ok';
+    if (isIos() && !isInstalled()) return 'install';
+    return 'unsupported';
+  }
+
+  const alertsOnHere = () => !!readKey(ALERT_TOKEN_KEY) && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+
+  function deviceName() {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua) || isIos()) return 'iPad';
+    if (/Android/.test(ua)) return 'Android phone';
+    if (/Macintosh/.test(ua)) return 'Mac';
+    if (/Windows/.test(ua)) return 'Windows computer';
+    return 'Browser';
+  }
+
+  async function messaging() {
+    const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/`;
+    const [appMod, fcm] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-messaging.js')]);
+    const app = appMod.getApps()[0] || appMod.initializeApp(alertSetup.config);
+    if (!(await fcm.isSupported())) throw new Error('This browser can’t get notifications.');
+    const registration = await navigator.serviceWorker.register('alerts-sw.js', { scope: './' });
+    await navigator.serviceWorker.ready;
+    return { fcm, instance: fcm.getMessaging(app), registration };
+  }
+
+  async function phoneToken() {
+    const { fcm, instance, registration } = await messaging();
+    const token = await fcm.getToken(instance, { vapidKey: alertSetup.vapidKey, serviceWorkerRegistration: registration });
+    if (!token) throw new Error('The phone didn’t give an address for notifications. Try again.');
+    return token;
+  }
+
+  async function signUpPhone() {
+    const old = readKey(ALERT_TOKEN_KEY);
+    const token = await phoneToken();
+    const result = await api('alerts-on', { token, oldToken: old, device: deviceName() });
+    writeKey(ALERT_TOKEN_KEY, token);
+    writeKey(ALERT_CHECKED_KEY, String(Date.now()));
+    if (result.phones) alertPhones = result.phones;
+  }
+
+  // Stops notifications on this phone. Used by "Turn off" and by Lock, so a
+  // phone that signs out stops getting them.
+  function forgetPhone() {
+    const token = readKey(ALERT_TOKEN_KEY);
+    writeKey(ALERT_TOKEN_KEY, '');
+    if (!token || !CFG.scriptUrl) return Promise.resolve();
+    return fetch(CFG.scriptUrl, { method: 'POST', body: new URLSearchParams({ form: 'alerts-off', token }), keepalive: true })
+      .then(() => undefined, () => undefined);
+  }
 
   async function loadNotify() {
-    notifyMsg = { text: 'Checking…' };
+    alertLoaded = false;
+    alertMsg = null;
     renderNotify();
     try {
-      notifyTopic = (await api('notify-get')).topic || '';
-      notifyMsg = null;
+      const result = await api('alerts-config');
+      alertSetup = result.config ? { config: result.config, vapidKey: result.vapidKey } : null;
+      alertProblems = result.problems || [];
+      alertPhones = result.phones || 0;
     } catch (err) {
-      notifyTopic = null;
-      notifyMsg = { text: /Unknown action/.test(err.message)
-        ? 'The Google script needs updating for this. Paste in the new tools/google-script.gs and deploy a new version.'
-        : err.message, isError: true };
+      alertSetup = null;
+      alertProblems = [];
+      alertMsg = {
+        text: /Unknown action/.test(err.message)
+          ? 'The Google script needs updating for this. Paste in the new tools/google-script.gs and deploy a new version.'
+          : err.message,
+        isError: true
+      };
     }
+    alertLoaded = true;
+    if (!passcode) return;
     renderNotify();
+    // Tokens change now and then: about once a week, make sure the script has this phone's current one.
+    if (alertSetup && alertsOnHere() && Date.now() - Number(readKey(ALERT_CHECKED_KEY) || 0) > WEEK) {
+      signUpPhone().catch(() => { /* try again next visit */ });
+    }
   }
+
+  const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 
   function renderNotify() {
     const el = $('#notify');
+    const dis = alertBusy ? ' disabled' : '';
     const head = '<h2 id="notify-title">Phone notifications</h2>';
-    const msg = notifyMsg ? `<p class="adm-notify__msg${notifyMsg.isError ? ' is-error' : ''}" role="status">${esc(notifyMsg.text)}</p>` : '<p class="adm-notify__msg" role="status"></p>';
-    const dis = notifyBusy ? ' disabled' : '';
+    let intro = '<p class="adm-hint">Get a notification on this phone the moment someone requests a quote. Tapping it opens the quote requests. Only phones signed in here can turn them on.</p>';
+    let body = '';
 
     if (preview) {
-      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p><p class="adm-empty">Phone notifications can be set up on the live admin page, not in preview mode.</p>`;
-      return;
+      body = '<p class="adm-empty">Phone notifications are turned on from the live staff page, not in preview mode.</p>';
+    } else if (!alertLoaded) {
+      body = '<p class="adm-hint">Checking…</p>';
+    } else if (!alertSetup) {
+      if (alertProblems.length) {
+        body = '<p class="adm-empty">Notifications aren’t set up yet. The Google script needs its Firebase settings (see “Phone notifications” in README.md):</p>' +
+          `<ul class="adm-problems">${alertProblems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`;
+      }
+      body += `<button type="button" class="btn btn--ghost" data-alerts="retry"${dis}>Check again</button>`;
+    } else if (alertsSupport() === 'install') {
+      intro = '<p class="adm-hint">On iPhone, notifications work once this page is on your Home Screen:</p>';
+      body = '<ol class="adm-steps">' +
+        '<li>Tap the <strong>Share</strong> button at the bottom of Safari, then <strong>Add to Home Screen</strong>.</li>' +
+        '<li>Open <strong>Mindful Staff</strong> from your Home Screen and sign in.</li>' +
+        '<li>Tap <strong>Website details</strong> and turn on notifications here.</li></ol>';
+    } else if (alertsSupport() === 'unsupported') {
+      body = '<p class="adm-empty">This browser can’t get notifications. Use Safari on iPhone (from the Home Screen) or Chrome on Android.</p>';
+    } else if (Notification.permission === 'denied') {
+      body = '<p class="adm-empty">Notifications are blocked for this site. Allow them in your phone’s settings (Settings › Notifications › Mindful Staff on iPhone, or the site settings in Chrome), then reload this page.</p>';
+    } else if (alertsOnHere()) {
+      body = `<p class="adm-on">${CHECK}Notifications are on for this phone.</p>` +
+        '<div class="adm-notify__btns">' +
+        `<button type="button" class="btn btn--primary" data-alerts="test"${dis}>Send a test</button>` +
+        `<button type="button" class="btn btn--ghost" data-alerts="off"${dis}>Turn off for this phone</button></div>`;
+    } else {
+      body = `<button type="button" class="btn btn--primary" data-alerts="on"${dis}>Turn on notifications for this phone</button>`;
     }
-    if (notifyTopic === null) {
-      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p>${msg}<button type="button" class="btn btn--ghost" data-notify="retry"${dis}>Try again</button>`;
-      return;
-    }
-    if (!notifyTopic) {
-      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p>
-        <button type="button" class="btn btn--primary" data-notify="on"${dis}>Set up phone notifications</button>${msg}`;
-      return;
-    }
-    const armedLabel = (which, label) => (armed === which ? 'Tap again to confirm' : label);
-    el.innerHTML = `${head}
-      <p class="adm-hint">Notifications are on. Do this on each phone that should get them:</p>
-      <ol class="adm-steps">
-        <li>Install the free <strong>ntfy</strong> app:
-          <a href="https://apps.apple.com/us/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> ·
-          <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a>.
-          Allow notifications when it asks.</li>
-        <li>In the app, tap <strong>+</strong>, enter this code as the topic, and tap <strong>Subscribe</strong>.
-          <div class="adm-code">
-            <code id="notify-topic">${esc(notifyTopic)}</code>
-            <button type="button" class="adm-mini adm-mini--wide" data-notify="copy">Copy</button>
-          </div></li>
-        <li>Tap <strong>Send a test</strong> below and check that it arrives.</li>
-      </ol>
-      <div class="adm-notify__btns">
-        <button type="button" class="btn btn--primary" data-notify="test"${dis}>Send a test</button>
-        <button type="button" class="btn btn--ghost" data-notify="reset"${dis}>${armedLabel('reset', 'New code')}</button>
-        <button type="button" class="btn btn--danger" data-notify="off"${dis}>${armedLabel('off', 'Turn off')}</button>
-      </div>
-      ${msg}
-      <p class="adm-hint">Keep the code private: any phone subscribed to it gets the notifications. <strong>New code</strong> stops every phone set up so far, so a lost phone or a former staff member no longer gets them; then set up again the phones that should. Notifications show the customer’s name, service and area (not their phone number or email), and tapping one opens the quote requests page.</p>`;
+
+    const msg = `<p class="adm-notify__msg${alertMsg && alertMsg.isError ? ' is-error' : ''}" role="status">${alertMsg ? esc(alertMsg.text) : ''}</p>`;
+    const count = !preview && alertLoaded && alertSetup
+      ? `<p class="adm-hint adm-notify__count">${alertPhones ? `${alertPhones} ${alertPhones === 1 ? 'phone gets' : 'phones get'} notifications.` : 'No phones get notifications yet.'}</p>`
+      : '';
+    el.innerHTML = head + intro + body + msg + count;
   }
 
-  async function notifyAction(action, done) {
-    notifyBusy = true;
-    notifyMsg = { text: 'Working…' };
+  async function alertsWork(done, fn) {
+    alertBusy = true;
+    alertMsg = { text: 'Working…' };
     renderNotify();
     try {
-      const result = await api(action);
-      if ('topic' in result) notifyTopic = result.topic || '';
-      notifyMsg = { text: done };
+      await fn();
+      alertMsg = { text: done };
     } catch (err) {
-      notifyMsg = { text: err.message, isError: true };
+      alertMsg = { text: err.message || 'That didn’t work. Try again.', isError: true };
     }
-    notifyBusy = false;
+    alertBusy = false;
     if (passcode) renderNotify();
   }
 
-  // Turning off or changing the code affects every phone, so it takes a second tap.
-  function confirmTap(which) {
-    if (armed === which) {
-      armed = '';
-      clearTimeout(armTimer);
-      return true;
-    }
-    armed = which;
-    clearTimeout(armTimer);
-    armTimer = setTimeout(() => { armed = ''; renderNotify(); }, 5000);
-    renderNotify();
-    return false;
-  }
-
   $('#notify').addEventListener('click', async (event) => {
-    const el = event.target.closest('[data-notify]');
-    if (!el || el.disabled) return;
-    switch (el.dataset.notify) {
-      case 'retry': return loadNotify();
-      case 'on': return notifyAction('notify-on', 'Notifications are on. Set up your phone with the steps above.');
-      case 'test': return notifyAction('notify-test', 'Test sent. It should arrive on every phone set up with this code within a few seconds.');
-      case 'reset':
-        if (confirmTap('reset')) notifyAction('notify-on', 'New code made. Phones on the old code no longer get notifications; set up your phones again with this one.');
+    const el = event.target.closest('[data-alerts]');
+    if (!el || el.disabled || alertBusy) return;
+    const action = el.dataset.alerts;
+
+    if (action === 'retry') return loadNotify();
+
+    if (action === 'on') {
+      // Ask straight from the tap: iPhones only show the prompt then.
+      let permission = 'default';
+      try { permission = await Notification.requestPermission(); } catch (e) { /* treated as not allowed */ }
+      if (permission !== 'granted') {
+        alertMsg = {
+          text: permission === 'denied'
+            ? 'Notifications are blocked for this site. Allow them in your phone’s settings, then reload this page.'
+            : 'Notifications weren’t allowed. Tap the button again and choose Allow.',
+          isError: true
+        };
+        renderNotify();
         return;
-      case 'off':
-        if (confirmTap('off')) notifyAction('notify-off', 'Phone notifications are off.');
-        return;
-      case 'copy': {
-        const code = $('#notify-topic');
-        try {
-          await navigator.clipboard.writeText(notifyTopic);
-          el.textContent = 'Copied';
-        } catch (e) {
-          const range = document.createRange();
-          range.selectNodeContents(code);
-          const sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-          el.textContent = 'Selected';
-        }
-        setTimeout(() => { el.textContent = 'Copy'; }, 2000);
       }
+      return alertsWork('Notifications are on for this phone. Tap Send a test to check.', signUpPhone);
+    }
+
+    if (action === 'test') {
+      return alertsWork('Test sent to every phone with notifications on. It should arrive within a few seconds.', () => api('alerts-test'));
+    }
+
+    if (action === 'off') {
+      return alertsWork('Notifications are off for this phone.', async () => {
+        try {
+          const { fcm, instance } = await messaging();
+          await fcm.deleteToken(instance);
+        } catch (e) { /* the script forgets the token below either way */ }
+        await forgetPhone();
+        alertPhones = Math.max(0, alertPhones - 1);
+      });
     }
   });
 
