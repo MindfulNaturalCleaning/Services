@@ -200,7 +200,11 @@ email app instead.
 - `index.html`, `services.html`, `about.html`, `areas.html`, `gallery.html`,
   `reviews.html`, `quote.html` — the public pages
 - `manager.html`, `js/manager.js` — the private manager page
-- `admin.html`, `js/admin.js` — the private admin page for editing the website
+- `admin.html`, `js/admin.js` — the private admin page for editing the website.
+  The staff pages load their CSS and scripts with `?v=<date>`; change that
+  number in `admin.html` and `manager.html` whenever those files change, so
+  phones fetch the new code straight away instead of a saved copy
+- `alerts-sw.js` — shows phone notifications for quote requests
 - `img/` — the logo and stock background photos, used until the sheet's own load
 - `css/styles.css` — all styling (colors are defined at the top)
 - `js/config.js` — sheet link and form settings
