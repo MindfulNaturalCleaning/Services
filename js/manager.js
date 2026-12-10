@@ -453,6 +453,117 @@
 
   const emptyState = (title, text) => `<div class="empty leaf"><h3>${title}</h3><p>${text}</p></div>`;
 
+  /* ---------- calendar ---------- */
+
+  // Month view of every inspection and cleaning with a date. Tapping a day
+  // lists that day's visits below the month, each with its full details.
+  const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const monthStart = (d) => new Date(d.getFullYear(), d.getMonth(), 1);
+  let calMonth = monthStart(new Date());
+  let calDay = dayKey(new Date());
+
+  // Inspections (any request with an inspection time, unless closed) and
+  // cleanings (booked or done jobs with a job time), soonest first.
+  function visits() {
+    const out = [];
+    requests.forEach((r) => {
+      if (r.status === 'Closed') return;
+      const inspection = parseWhen(r.inspectionAt);
+      if (inspection) out.push({ r, which: 'inspection', start: inspection, end: new Date(inspection.getTime() + INSPECTION_HOURS * 3600000) });
+      const job = r.status === 'Job' || r.status === 'Done' ? parseWhen(r.jobAt) : null;
+      if (job) out.push({ r, which: 'job', start: job, end: new Date(job.getTime() + (Number(r.jobHours) || 2) * 3600000) });
+    });
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  const clock = (d) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  // "9:00 AM" → "9a", "1:30 PM" → "1:30p", for the small labels in the month.
+  const shortClock = (d) => clock(d).replace(':00', '').replace(/\s?AM$/, 'a').replace(/\s?PM$/, 'p');
+  const firstName = (name) => String(name || '').trim().split(/\s+/)[0] || 'Customer';
+  const tabFor = (r) => ({ New: 'New', Inspection: 'Inspection', Job: 'Job', Done: 'Finished' }[r.status] || 'New');
+  const TAB_NAMES = { New: 'New', Inspection: 'Inspections', Job: 'Jobs', Finished: 'Finished' };
+
+  function visitCard(v) {
+    const r = v.r;
+    const job = v.which === 'job';
+    const done = job && r.status === 'Done';
+    const where = tabFor(r);
+    return `<article class="mgr-card leaf cal-visit cal-visit--${v.which}" data-id="${esc(r.id)}">
+      <span class="mgr-stage${job ? ' mgr-stage--job' : ''}">${job ? 'Cleaning' : 'Inspection'}${done ? ' · done' : ''}</span>
+      <h2>${esc(r.name)}</h2>
+      <p class="mgr-when">${esc(`${clock(v.start)} – ${clock(v.end)}`)}${job ? ` · ${esc(r.jobHours)} h` : ''}</p>
+      ${job ? `<p class="mgr-price${r.quote ? '' : ' is-missing'}">Quote: <strong>${r.quote ? esc(r.quote) : 'not entered'}</strong></p>` : ''}
+      ${addressLine(r) || '<p class="mgr-meta">No address yet</p>'}
+      <p class="mgr-meta">${contactLine(r)}</p>
+      <p class="mgr-meta">${jobLine(r)}</p>
+      ${job ? block('Quote notes', r.quoteNotes) : ''}
+      ${block('Notes', r.notes)}
+      ${block('Customer', r.message, true)}
+      <div class="mgr-actions">
+        ${done ? '' : calendarButtons(r, v.which)}
+        <button type="button" class="btn btn--ghost" data-goto="${where}">Open in ${TAB_NAMES[where]}</button>
+      </div>
+    </article>`;
+  }
+
+  function calendarHtml() {
+    const all = visits();
+    const byDay = new Map();
+    all.forEach((v) => {
+      const key = dayKey(v.start);
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push(v);
+    });
+
+    const y = calMonth.getFullYear();
+    const m = calMonth.getMonth();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const today = dayKey(new Date());
+    const blank = '<div class="cal-cell cal-cell--pad" aria-hidden="true"></div>';
+    const cells = [];
+    for (let i = 0; i < new Date(y, m, 1).getDay(); i++) cells.push(blank);
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${y}-${pad(m + 1)}-${pad(d)}`;
+      const list = byDay.get(key) || [];
+      const label = new Date(y, m, d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+      const chips = list.slice(0, 3).map((v) =>
+        `<span class="cal-chip cal-chip--${v.which}${v.which === 'job' && v.r.status === 'Done' ? ' is-done' : ''}">${esc(shortClock(v.start))} ${esc(firstName(v.r.name))}</span>`).join('');
+      const more = list.length > 3 ? `<span class="cal-more">+${list.length - 3} more</span>` : '';
+      const dots = list.slice(0, 4).map((v) => `<i class="cal-dot cal-dot--${v.which}"></i>`).join('');
+      cells.push(`<button type="button" class="cal-cell${key === today ? ' is-today' : ''}${key === calDay ? ' is-selected' : ''}" data-day="${key}" aria-pressed="${key === calDay}" aria-label="${esc(label)}${list.length ? `, ${list.length} visit${list.length === 1 ? '' : 's'}` : ''}">
+        <span class="cal-date">${d}</span>
+        <span class="cal-chips">${chips}${more}</span>
+        <span class="cal-dots">${dots}</span>
+      </button>`);
+    }
+    while (cells.length % 7) cells.push(blank);
+
+    const inMonth = all.filter((v) => v.start.getFullYear() === y && v.start.getMonth() === m);
+    const nInspections = inMonth.filter((v) => v.which === 'inspection').length;
+    const nJobs = inMonth.length - nInspections;
+    const selected = byDay.get(calDay) || [];
+    const [sy, sm, sd] = calDay.split('-').map(Number);
+    const selectedLabel = new Date(sy, sm - 1, sd).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    const arrow = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+
+    return `<div class="cal">
+      <div class="cal-head">
+        <button type="button" class="cal-nav" data-cal-move="-1" aria-label="Previous month">${arrow('m15 18-6-6 6-6')}</button>
+        <h2>${esc(calMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }))}</h2>
+        <button type="button" class="cal-nav" data-cal-move="1" aria-label="Next month">${arrow('m9 18 6-6-6-6')}</button>
+        <button type="button" class="btn btn--ghost cal-today" data-cal-today>Today</button>
+      </div>
+      <p class="cal-summary">${nInspections} inspection${nInspections === 1 ? '' : 's'} and ${nJobs} cleaning${nJobs === 1 ? '' : 's'} this month</p>
+      <div class="cal-legend"><span><i class="cal-dot cal-dot--inspection"></i>Inspection</span><span><i class="cal-dot cal-dot--job"></i>Cleaning</span></div>
+      <div class="cal-week" aria-hidden="true">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="cal-grid">${cells.join('')}</div>
+      <section class="cal-day" aria-live="polite">
+        <h3>${esc(selectedLabel)}</h3>
+        ${selected.length ? selected.map(visitCard).join('') : '<p class="mgr-hint">Nothing booked this day.</p>'}
+      </section>
+    </div>`;
+  }
+
   /* ---------- overview ---------- */
 
   // Which finished jobs count: by job date (or received date if the job had none).
@@ -582,10 +693,10 @@
   }
 
   function render() {
-    if (tab === 'Overview') {
+    if (tab === 'Overview' || tab === 'Calendar') {
       ['New', 'Inspection', 'Job'].forEach((s) => { $(`[data-count="${s}"]`).textContent = requests.filter((r) => r.status === s).length; });
       $$('.mgr-tabs button').forEach((b) => b.classList.toggle('is-on', b.dataset.tab === tab));
-      $('#list').innerHTML = overviewHtml();
+      $('#list').innerHTML = tab === 'Overview' ? overviewHtml() : calendarHtml();
       return;
     }
     const of = (status) => requests.filter((r) => r.status === status);
@@ -659,6 +770,43 @@
     if (el.dataset.move) save(cardEl, { status: el.dataset.move }, `${r.name} moved back.`);
     if ('delete' in el.dataset && confirm(`Permanently delete ${r.name}? This removes it from the sheet and can't be undone.`)) {
       remove(cardEl, r);
+    }
+  });
+
+  // Calendar: previous/next month, Today, tapping a day, and opening a visit in its tab.
+  $('#list').addEventListener('click', (event) => {
+    if (tab !== 'Calendar') return;
+    const move = event.target.closest('[data-cal-move]');
+    if (move) {
+      calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(move.dataset.calMove), 1);
+      const now = new Date();
+      calDay = monthStart(now).getTime() === calMonth.getTime() ? dayKey(now) : dayKey(calMonth);
+      render();
+      return;
+    }
+    if (event.target.closest('[data-cal-today]')) {
+      calMonth = monthStart(new Date());
+      calDay = dayKey(new Date());
+      render();
+      return;
+    }
+    const day = event.target.closest('[data-day]');
+    if (day) {
+      calDay = day.dataset.day;
+      render();
+      const panel = $('.cal-day');
+      // On a phone the day's visits are below the month: bring them into view.
+      if (panel && window.innerWidth < 700) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $(`[data-day="${calDay}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const go = event.target.closest('[data-goto]');
+    if (go) {
+      tab = go.dataset.goto;
+      openForm = null;
+      note('');
+      render();
+      window.scrollTo(0, 0);
     }
   });
 
