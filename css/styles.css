@@ -463,12 +463,21 @@ svg { width: 1.15em; height: 1.15em; flex: none; }
 .adm-offer { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px dashed var(--line); }
 .adm-offer p { font-size: .95rem; }
 .adm-preview { margin: 0 0 1rem; padding: .85rem 1rem; background: #fbe9c4; color: #5c3f0b; border-radius: 4px 18px 4px 18px; font-size: .95rem; }
-.adm-jump { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
-.adm-jump a {
-  padding: .45rem .95rem; border-radius: 999px; background: var(--white); border: 1.5px solid var(--line);
-  color: var(--forest); font-weight: 700; font-size: .9rem; text-decoration: none;
+/* Staff tabs: Quote requests (manager.html) and Website details (admin.html). */
+.staff-tabs { border-top: 1px solid rgba(255, 255, 255, .12); }
+.staff-tabs__in { display: flex; gap: .25rem; }
+.staff-tabs a {
+  position: relative; padding: .75rem 1rem; color: var(--sage);
+  font-weight: 700; font-size: .95rem; text-decoration: none; white-space: nowrap;
 }
-.adm-jump a:hover { border-color: var(--fern); }
+.staff-tabs a:first-child { padding-left: 0; }
+.staff-tabs a:hover { color: var(--white); }
+.staff-tabs a[aria-current="page"] { color: var(--white); }
+.staff-tabs a[aria-current="page"]::after {
+  content: ''; position: absolute; left: 1rem; right: 1rem; bottom: 0; height: 3px;
+  border-radius: 3px 3px 0 0; background: var(--honey);
+}
+.staff-tabs a[aria-current="page"]:first-child::after { left: 0; }
 
 .adm-card { margin-bottom: 1rem; padding: 1.4rem 1.5rem; background: var(--white); border: 1px solid var(--line); box-shadow: var(--shadow-sm); scroll-margin-top: 90px; }
 .adm-card h2 { display: flex; align-items: center; gap: .55rem; font-size: 1.4rem; margin-bottom: .35rem; }
@@ -511,6 +520,8 @@ label .adm-hint { margin-bottom: 0; }
 
 .adm-add { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem 1.25rem; }
 .adm-upload { position: relative; }
+/* The upload buttons are labels, so undo the card's label styling that made their text dark. */
+.adm-card .adm-upload { display: inline-flex; color: var(--white); font: 700 1rem/1.2 var(--body); }
 .adm-upload input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .adm-upload:focus-within { outline: 3px solid var(--honey); outline-offset: 3px; }
 .adm-link { flex: 1 1 260px; min-width: 0; font-size: .95rem; }
@@ -527,7 +538,7 @@ label .adm-hint { margin-bottom: 0; }
 }
 .adm-logo__frame img { max-height: 100%; width: auto; object-fit: contain; }
 .adm-logo__actions { flex: 1 1 240px; display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; min-width: 0; }
-.adm-logo__actions .adm-link { width: 100%; }
+.adm-logo__actions .adm-link { flex: none; width: 100%; }
 
 .adm-steps { margin: 0 0 1.1rem; padding-left: 1.3rem; display: grid; gap: .7rem; font-size: .95rem; }
 .adm-steps li::marker { font-weight: 700; color: var(--moss); }

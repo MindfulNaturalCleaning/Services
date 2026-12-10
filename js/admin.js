@@ -9,6 +9,9 @@
 
   const CFG = window.SITE_CONFIG || {};
   const PASS_KEY = 'mncs-admin-passcode';
+  // The Quote requests tab (manager.html) keeps its passcode here; signing in on
+  // either tab lets the other one try it first, so staff only sign in once.
+  const OTHER_KEY = 'mncs-manager-passcode';
   const SITE_CACHE_KEY = 'mncs-data-v1'; // the copy of the details the public pages read first
   const MAX_ITEMS = 60;
 
@@ -42,8 +45,12 @@
   const LISTS = ['services', 'areas', 'backgrounds', 'gallery'];
 
   const store = {
-    get() {
-      try { return sessionStorage.getItem(PASS_KEY) || localStorage.getItem(PASS_KEY) || ''; } catch (e) { return ''; }
+    get(key = PASS_KEY) {
+      try { return sessionStorage.getItem(key) || localStorage.getItem(key) || ''; } catch (e) { return ''; }
+    },
+    // Lock signs out of both staff tabs.
+    clearAll() {
+      try { [PASS_KEY, OTHER_KEY].forEach((k) => { sessionStorage.removeItem(k); localStorage.removeItem(k); }); } catch (e) { /* nothing stored */ }
     },
     set(value, remember) {
       try {
@@ -57,6 +64,7 @@
   };
 
   let passcode = '';
+  let borrowed = false; // passcode came from the other tab's sign-in
   let preview = false;
   let saved = null;   // details as last saved
   let draft = null;   // details being edited
@@ -83,7 +91,8 @@
       throw new Error('The Google script sent back something unexpected. Try again in a minute.');
     }
     if (result.wrongPasscode || result.locked) {
-      signOut(result.error);
+      // A passcode borrowed from the other tab may just be a different one: ask quietly.
+      signOut(borrowed && !result.locked ? '' : result.error);
       throw new Error(result.error);
     }
     // An older script without the admin part treats this as a quote with no name.
@@ -99,6 +108,7 @@
   function showLogin(text, offerPreview) {
     $('#app').hidden = true;
     $('#bar-actions').hidden = true;
+    $('#staff-tabs').hidden = true;
     $('#login').hidden = false;
     $('#preview-offer').hidden = !offerPreview;
     const status = $('#login .form__status');
@@ -111,15 +121,17 @@
     $('#login').hidden = true;
     $('#app').hidden = false;
     $('#bar-actions').hidden = false;
+    $('#staff-tabs').hidden = false;
     $('#preview-note').hidden = !preview;
   }
 
-  function signOut(text) {
+  function signOut(text, everywhere) {
     passcode = '';
+    borrowed = false;
     preview = false;
     saved = null;
     draft = null;
-    store.clear();
+    if (everywhere) store.clearAll(); else store.clear();
     $('#editor').innerHTML = '';
     $('#notify').innerHTML = '';
     notifyTopic = null;
@@ -132,6 +144,7 @@
     const button = $('button[type="submit"]', form);
     const status = $('.form__status', form);
     passcode = $('#login-passcode').value;
+    borrowed = false;
     button.disabled = true;
     status.className = 'form__status';
     status.textContent = 'Checking…';
@@ -162,7 +175,7 @@
     renderNotify();
   });
 
-  $('#lock').addEventListener('click', () => signOut());
+  $('#lock').addEventListener('click', () => signOut('', true));
 
   async function start() {
     preview = false;
@@ -696,6 +709,10 @@
   /* ---------- start ---------- */
 
   passcode = store.get();
+  if (!passcode) {
+    passcode = store.get(OTHER_KEY);
+    borrowed = !!passcode;
+  }
   if (passcode) start();
   else showLogin();
 })();

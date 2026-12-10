@@ -8,6 +8,9 @@
 
   const CFG = window.SITE_CONFIG || {};
   const PASS_KEY = 'mncs-manager-passcode';
+  // The Website details tab (admin.html) keeps its passcode here; signing in on
+  // either tab lets the other one try it first, so staff only sign in once.
+  const OTHER_KEY = 'mncs-admin-passcode';
   const INSPECTION_HOURS = 1;
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -15,8 +18,12 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const store = {
-    get() {
-      try { return sessionStorage.getItem(PASS_KEY) || localStorage.getItem(PASS_KEY) || ''; } catch (e) { return ''; }
+    get(key = PASS_KEY) {
+      try { return sessionStorage.getItem(key) || localStorage.getItem(key) || ''; } catch (e) { return ''; }
+    },
+    // Lock signs out of both staff tabs.
+    clearAll() {
+      try { [PASS_KEY, OTHER_KEY].forEach((k) => { sessionStorage.removeItem(k); localStorage.removeItem(k); }); } catch (e) { /* nothing stored */ }
     },
     set(value, remember) {
       try {
@@ -30,6 +37,7 @@
   };
 
   let passcode = '';
+  let borrowed = false; // passcode came from the other tab's sign-in
   let requests = [];
   let tab = 'New';
   let openForm = null; // { id, kind } of the form currently open on a card
@@ -45,7 +53,8 @@
     });
     const result = await res.json();
     if (result.wrongPasscode || result.locked) {
-      signOut(result.error);
+      // A passcode borrowed from the other tab may just be a different one: ask quietly.
+      signOut(borrowed && !result.locked ? '' : result.error);
       throw new Error(result.error);
     }
     if (!result.ok) throw new Error(result.error || 'Something went wrong.');
@@ -114,6 +123,7 @@
   function showLogin(message) {
     $('#app').hidden = true;
     $('#bar-actions').hidden = true;
+    $('#staff-tabs').hidden = true;
     $('#login').hidden = false;
     const status = $('#login .form__status');
     status.textContent = message || '';
@@ -125,12 +135,14 @@
     $('#login').hidden = true;
     $('#app').hidden = false;
     $('#bar-actions').hidden = false;
+    $('#staff-tabs').hidden = false;
   }
 
-  function signOut(message) {
+  function signOut(message, everywhere) {
     passcode = '';
+    borrowed = false;
     requests = [];
-    store.clear();
+    if (everywhere) store.clearAll(); else store.clear();
     $('#list').innerHTML = '';
     showLogin(message);
   }
@@ -141,6 +153,7 @@
     const button = $('button[type="submit"]', form);
     const status = $('.form__status', form);
     passcode = form.passcode.value;
+    borrowed = false;
     button.disabled = true;
     status.className = 'form__status';
     status.textContent = 'Checking…';
@@ -158,7 +171,7 @@
     button.disabled = false;
   });
 
-  $('#lock').addEventListener('click', () => signOut());
+  $('#lock').addEventListener('click', () => signOut('', true));
   $('#refresh').addEventListener('click', () => load());
 
   // Pick up changes made on another device when the page comes back into view.
@@ -692,6 +705,10 @@
   } catch (e) { /* keep the default name */ }
 
   passcode = store.get();
+  if (!passcode) {
+    passcode = store.get(OTHER_KEY);
+    borrowed = !!passcode;
+  }
   if (passcode) {
     showApp();
     load();

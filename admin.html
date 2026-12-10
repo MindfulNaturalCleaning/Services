@@ -22,27 +22,30 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
         <div>
           <strong data-business>Mindful Natural Cleaning</strong>
-          <span>Website admin</span>
+          <span>Staff</span>
         </div>
       </div>
       <div class="mgr-bar__actions" id="bar-actions" hidden>
         <a class="mgr-icon" href="index.html" target="_blank" rel="noopener" aria-label="View the website" title="View the website">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
         </a>
-        <a class="mgr-icon" href="manager.html" aria-label="Quote requests" title="Quote requests">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/></svg>
-        </a>
         <button class="mgr-icon" type="button" id="lock" aria-label="Lock" title="Lock">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         </button>
       </div>
     </div>
+    <nav class="staff-tabs" id="staff-tabs" aria-label="Staff pages" hidden>
+      <div class="wrap staff-tabs__in">
+        <a href="manager.html">Quote requests</a>
+        <a href="admin.html" aria-current="page">Website details</a>
+      </div>
+    </nav>
   </header>
 
   <main class="wrap mgr-main adm-main">
     <section id="login" class="mgr-login leaf" hidden>
-      <h1>Admin sign in</h1>
-      <p>Enter the passcode to edit the website.</p>
+      <h1>Staff sign in</h1>
+      <p>Enter the passcode to edit the website details.</p>
       <form id="login-form" class="form">
         <label>Passcode
           <input type="password" id="login-passcode" name="passcode" required autocomplete="current-password">
@@ -61,15 +64,6 @@
 
     <section id="app" hidden>
       <p class="adm-preview" id="preview-note" hidden><strong>Preview mode.</strong> The Google script can’t be reached from here, so changes are kept in this browser only and the real website is not changed. After saving, open the site’s pages in this same browser to see them.</p>
-      <nav class="adm-jump" aria-label="Sections">
-        <a href="#details">Details</a>
-        <a href="#logo">Logo</a>
-        <a href="#gallery">Gallery</a>
-        <a href="#backgrounds">Backgrounds</a>
-        <a href="#services">Services</a>
-        <a href="#areas">Areas</a>
-        <a href="#notify">Notifications</a>
-      </nav>
       <div id="editor"></div>
       <section class="adm-card leaf" id="notify" aria-labelledby="notify-title"></section>
 
