@@ -13,11 +13,36 @@
  *   3. New reviews: saves each one in the "Reviews" tab, hidden until the Show
  *      box on that row is ticked. Can also email a notice (off by default).
  *   4. Showing reviews: gives the website the rows whose Show box is ticked.
+ *   5. Admin page: lets the passcode-protected admin.html page edit the website
+ *      details in the sheet (name, logo, email, phone, motto, services, areas,
+ *      background and gallery pictures) and upload pictures to Google Drive.
+ *      Uses ADMIN_PASSCODE from Script Properties, or MANAGER_PASSCODE if that
+ *      is not set.
  *
  * Setup steps are in README.md.
  */
 
 var MANAGER_PAGE_URL = 'https://mindfulnaturalcleaning.github.io/Services/manager.html';
+
+// The website details, one column each on the details tab, as the site reads
+// them from the published sheet. A column is found by any of its match words.
+var SETTINGS = [
+  { key: 'name', heading: 'Business Name', match: ['business'], max: 100 },
+  { key: 'logo', heading: 'Logo', match: ['logo'], max: 1000, picture: true },
+  { key: 'email', heading: 'Email', match: ['email'], max: 120 },
+  { key: 'phone', heading: 'Number', match: ['number', 'phone'], max: 30 },
+  { key: 'motto', heading: 'Modo', match: ['modo', 'motto', 'slogan', 'tagline'], max: 400 },
+  { key: 'services', heading: 'Services', match: ['service'], max: 80, list: true },
+  { key: 'areas', heading: 'Areas of Operation', match: ['area'], max: 80, list: true },
+  { key: 'backgrounds', heading: 'Background Pictures', match: ['background'], max: 1000, list: true, picture: true },
+  { key: 'gallery', heading: 'Gallery Pictures', match: ['gallery'], max: 1000, list: true, picture: true }
+];
+var MAX_LIST_ITEMS = 60;
+// Uploaded pictures are kept in this Google Drive folder, shared so anyone with
+// the link can view them (which is what lets the website show them).
+var PICTURE_FOLDER = 'Website pictures';
+var MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+var PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 var REVIEWS_TAB = 'Reviews';
 var REVIEW_HEADINGS = ['Date', 'Name', 'Rating', 'Review', 'Show'];
@@ -50,6 +75,7 @@ function doPost(e) {
   if (p.website) return reply({ ok: true });
 
   if (p.form === 'manager') return reply(managerAction(p));
+  if (p.form === 'admin') return reply(adminAction(p));
   return reply(p.form === 'reviews' ? saveReview(p) : sendQuote(p));
 }
 
@@ -99,7 +125,7 @@ function sendQuote(p) {
     to: to,
     subject: 'Quote request from ' + name,
     body: lines.join('\n'),
-    htmlBody: quoteEmailHtml(business, sheetValue('logo'), fields, details, phone, visitorEmail),
+    htmlBody: quoteEmailHtml(business, directPicture(sheetValue('logo')), fields, details, phone, visitorEmail),
     name: business + ' Website'
   };
   // Hitting Reply answers the customer directly when they left an email address.
@@ -251,11 +277,13 @@ function icsText(r, which) {
   return lines.map(function (line) { return line.match(/.{1,73}/g).join('\r\n '); }).join('\r\n');
 }
 
-// Compares against the MANAGER_PASSCODE script property, and locks the page for
-// 15 minutes after too many wrong tries so the passcode can't be guessed.
-function checkPasscode(given) {
-  var expected = PropertiesService.getScriptProperties().getProperty('MANAGER_PASSCODE');
-  if (!expected) return { ok: false, error: 'The manager page has not been set up yet (no MANAGER_PASSCODE).' };
+// Compares against a passcode in Script Properties (the given property, falling
+// back to MANAGER_PASSCODE), and locks the pages for 15 minutes after too many
+// wrong tries so the passcode can't be guessed.
+function checkPasscode(given, property) {
+  var props = PropertiesService.getScriptProperties();
+  var expected = (property && props.getProperty(property)) || props.getProperty('MANAGER_PASSCODE');
+  if (!expected) return { ok: false, error: 'This page has not been set up yet (no passcode in Script Properties).' };
 
   var cache = CacheService.getScriptCache();
   var wrong = Number(cache.get('wrong-passcodes') || 0);
@@ -389,6 +417,169 @@ function localDate(value) {
   if (!value) return '';
   var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
   return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+}
+
+/* ---------- admin page ---------- */
+
+function adminAction(p) {
+  var check = checkPasscode(p.passcode, 'ADMIN_PASSCODE');
+  if (!check.ok) return check;
+
+  switch (p.action) {
+    case 'login': return { ok: true };
+    case 'get': return { ok: true, settings: readSettings() };
+    case 'save': return saveSettings(p.settings);
+    case 'upload': return uploadPicture(p);
+    default: return { ok: false, error: 'Unknown action.' };
+  }
+}
+
+// Where each website detail lives: { key: { tab, column } }, column 0 when the
+// heading is missing. The tab with the Business Name heading is searched first,
+// then any other tab except Requests and Reviews (so the Email column can be
+// kept on an unpublished tab).
+function settingColumns() {
+  var tabs = SpreadsheetApp.getActiveSpreadsheet().getSheets().filter(function (t) {
+    return t.getName() !== REVIEWS_TAB && t.getName().indexOf(REQUESTS.name) !== 0;
+  });
+  if (!tabs.length) throw new Error('The sheet has no tab for the website details.');
+  var heads = tabs.map(function (t) {
+    var width = t.getLastColumn();
+    return width ? t.getRange(1, 1, 1, width).getValues()[0].map(function (h) { return String(h).trim().toLowerCase(); }) : [];
+  });
+  var home = 0;
+  for (var h = 0; h < heads.length; h++) {
+    if (headingColumn(heads[h], ['business']) >= 0) { home = h; break; }
+  }
+  var order = [home];
+  tabs.forEach(function (t, i) { if (i !== home) order.push(i); });
+
+  var found = {};
+  SETTINGS.forEach(function (s) {
+    found[s.key] = { tab: tabs[home], column: 0 };
+    for (var k = 0; k < order.length; k++) {
+      var c = headingColumn(heads[order[k]], s.match);
+      if (c >= 0) { found[s.key] = { tab: tabs[order[k]], column: c + 1 }; return; }
+    }
+  });
+  return found;
+}
+
+function headingColumn(heads, words) {
+  for (var c = 0; c < heads.length; c++) {
+    for (var w = 0; w < words.length; w++) {
+      if (heads[c].indexOf(words[w]) >= 0) return c;
+    }
+  }
+  return -1;
+}
+
+function readSettings() {
+  var columns = settingColumns();
+  var settings = {};
+  SETTINGS.forEach(function (s) {
+    var where = columns[s.key];
+    var values = [];
+    var last = where.tab.getLastRow();
+    if (where.column && last >= 2) {
+      values = where.tab.getRange(2, where.column, last - 1, 1).getDisplayValues()
+        .map(function (r) { return String(r[0]).trim(); })
+        .filter(function (v) { return v; });
+    }
+    settings[s.key] = s.list ? values : (values[0] || '');
+  });
+  return settings;
+}
+
+// Writes every detail sent by the admin page. Each column is rewritten from
+// row 2 down, so removed items are cleared. Pictures must be https links.
+function saveSettings(json) {
+  var given;
+  try {
+    given = JSON.parse(json || '{}');
+  } catch (err) {
+    return { ok: false, error: 'The changes could not be read. Reload the page and try again.' };
+  }
+
+  var values = {};
+  SETTINGS.forEach(function (s) {
+    var raw = s.list ? (Array.isArray(given[s.key]) ? given[s.key] : []) : [given[s.key]];
+    var list = raw.map(function (v) { return plainText(v, s.max); }).filter(function (v) { return v; });
+    if (s.picture) list = list.filter(function (v) { return /^https:\/\/[^\s"'<>]+$/.test(v); });
+    values[s.key] = list.slice(0, s.list ? MAX_LIST_ITEMS : 1);
+  });
+
+  if (!values.name.length) return { ok: false, error: 'Enter the business name.' };
+  if (!values.phone.length) return { ok: false, error: 'Enter the phone number.' };
+  if (!values.email.length || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email[0])) return { ok: false, error: 'Enter the email address quote requests should go to.' };
+  if (!values.services.length) return { ok: false, error: 'Add at least one service.' };
+  if (!values.areas.length) return { ok: false, error: 'Add at least one service area.' };
+
+  return withLock(function () {
+    var columns = settingColumns();
+    SETTINGS.forEach(function (s) {
+      var where = columns[s.key];
+      var tab = where.tab;
+      if (!where.column) {
+        where.column = tab.getLastColumn() + 1;
+        tab.getRange(1, where.column).setValue(s.heading);
+      }
+      var list = values[s.key];
+      var rows = Math.max(list.length, tab.getLastRow() - 1, 1);
+      var cells = [];
+      for (var i = 0; i < rows; i++) cells.push([i < list.length ? list[i] : '']);
+      // Plain text, so a phone number or link is never turned into a number or formula.
+      tab.getRange(2, where.column, rows, 1).setNumberFormat('@').setValues(cells);
+    });
+    SpreadsheetApp.flush();
+    return { ok: true, settings: readSettings() };
+  });
+}
+
+// Saves one picture (sent as base64 by the admin page, already resized) to the
+// Drive folder, shares it as "anyone with the link can view", and returns its link.
+function uploadPicture(p) {
+  var type = String(p.type || '');
+  if (PICTURE_TYPES.indexOf(type) < 0) return { ok: false, error: 'Only JPEG, PNG, WebP or GIF pictures can be uploaded.' };
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(String(p.data || ''));
+  } catch (err) {
+    return { ok: false, error: 'The picture could not be read. Try another file.' };
+  }
+  if (!bytes.length) return { ok: false, error: 'The picture was empty. Try another file.' };
+  if (bytes.length > MAX_UPLOAD_BYTES) return { ok: false, error: 'That picture is too large (8 MB at most).' };
+
+  var name = plainText(p.name, 80).replace(/[^\w .()-]/g, '') || 'picture';
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH.mm ');
+  var file = pictureFolder().createFile(Utilities.newBlob(bytes, type, stamp + name));
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (err) {
+    file.setTrashed(true);
+    return { ok: false, error: 'Google Drive would not share the picture publicly, so the website could not show it.' };
+  }
+  return { ok: true, url: 'https://drive.google.com/file/d/' + file.getId() + '/view' };
+}
+
+function pictureFolder() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('PICTURE_FOLDER_ID');
+  if (id) {
+    try {
+      var existing = DriveApp.getFolderById(id);
+      if (!existing.isTrashed()) return existing;
+    } catch (err) { /* folder deleted: make a new one */ }
+  }
+  var folder = DriveApp.createFolder(PICTURE_FOLDER);
+  props.setProperty('PICTURE_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+// A Google Drive share link → a link that loads the picture itself (for emails).
+function directPicture(url) {
+  var m = String(url || '').match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=\w+&)?id=)([\w-]+)/);
+  return m ? 'https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w600' : String(url || '');
 }
 
 /* ---------- reviews ---------- */

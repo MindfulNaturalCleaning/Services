@@ -10,7 +10,7 @@
   // Shown instantly, and used if the sheet can't be reached.
   const FALLBACK = {
     name: 'Mindful Natural Cleaning Service',
-    logo: 'https://i.imgur.com/t3ncH3u.png',
+    logo: 'img/logo.png',
     email: '',
     phone: '(225)907-4510',
     motto: 'Where clean comes naturally. Professional, detail-oriented interior cleaning services using non-toxic cleaning solutions.',
@@ -22,8 +22,8 @@
 
   // Used only while the sheet's "Background Pictures" column is empty.
   const STOCK_BACKGROUNDS = [
-    'https://images.unsplash.com/photo-1556911220-bff31c812dba?w=2000&q=75&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1484154218962-a197022b5858?w=2000&q=75&auto=format&fit=crop'
+    'img/bg-1.jpg',
+    'img/bg-2.jpg'
   ];
 
   const NAV = [
@@ -253,7 +253,7 @@
             </ul>
           </div>
         </div>
-        <div class="footer__base"><div class="wrap">© ${new Date().getFullYear()} ${esc(data.name)}. All rights reserved.</div></div>
+        <div class="footer__base"><div class="wrap footer__base-in"><span>© ${new Date().getFullYear()} ${esc(data.name)}. All rights reserved.</span><a href="admin.html" rel="nofollow">Staff sign in</a></div></div>
       </footer>`;
     const logo = $('.footer__logo img', host);
     logo.addEventListener('error', () => { $('.footer__logo', host).textContent = data.name; });
@@ -311,12 +311,22 @@
       el.innerHTML = data.areas.map((a) => `<li>${ICONS.pin}${esc(a)}</li>`).join('');
     });
 
+    const galleryItems = (list) => list.map((src, i) =>
+      `<a class="gallery__item leaf" href="${esc(src)}" target="_blank" rel="noopener" data-photo="${i}"><img src="${esc(src)}" alt="${esc(data.name)} — photo ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></a>`).join('');
+
     const gallery = $('#gallery-grid');
     if (gallery) {
       gallery.innerHTML = data.gallery.length
-        ? data.gallery.map((src, i) => `<a class="gallery__item leaf" href="${esc(src)}" target="_blank" rel="noopener"><img src="${esc(src)}" alt="${esc(data.name)} — photo ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></a>`).join('')
+        ? galleryItems(data.gallery)
         : `<div class="empty leaf">${ICONS.leaf}<h3>Photos coming soon</h3><p>We’re putting together photos of our work. In the meantime, we’d be glad to tell you more.</p><a class="btn btn--primary" href="quote.html">Request a Free Quote</a></div>`;
     }
+
+    // Home page section: the first few photos, hidden until there are any.
+    $$('[data-gallery]').forEach((el) => {
+      el.innerHTML = galleryItems(data.gallery.slice(0, Number(el.dataset.gallery) || data.gallery.length));
+      const section = el.closest('[data-gallery-section]');
+      if (section) section.hidden = !data.gallery.length;
+    });
 
     // Keep any choice the visitor already made when the sheet data refreshes.
     const fill = (sel, items) => $$(sel).forEach((el) => {
@@ -359,6 +369,55 @@
         : `<div class="empty leaf">${ICONS.leaf}<h3>Be the first to leave a review</h3><p>Had a clean from us? We’d love to hear how it went.</p><a class="btn btn--primary" href="reviews.html#leave-a-review">Leave a Review</a></div>`;
     });
   }
+
+  /* ---------- gallery viewer ---------- */
+
+  // Tapping a gallery photo opens it full screen, with previous/next.
+  let viewer = null;
+  let viewing = 0;
+
+  function showPhoto(index) {
+    const count = data.gallery.length;
+    viewing = (index + count) % count;
+    const img = $('img', viewer);
+    img.src = data.gallery[viewing];
+    img.alt = `${data.name} — photo ${viewing + 1}`;
+    $('.lightbox__count', viewer).textContent = `${viewing + 1} of ${count}`;
+    viewer.classList.toggle('is-single', count < 2);
+  }
+
+  function openViewer(index) {
+    if (!viewer) {
+      viewer = document.createElement('dialog');
+      viewer.className = 'lightbox';
+      viewer.setAttribute('aria-label', 'Photo viewer');
+      viewer.innerHTML = `
+        <button type="button" class="lightbox__close" aria-label="Close">${svg('<path d="M18 6 6 18M6 6l12 12"/>')}</button>
+        <button type="button" class="lightbox__prev" aria-label="Previous photo">${svg('<path d="m15 18-6-6 6-6"/>')}</button>
+        <img alt="" referrerpolicy="no-referrer">
+        <button type="button" class="lightbox__next" aria-label="Next photo">${svg('<path d="m9 18 6-6-6-6"/>')}</button>
+        <p class="lightbox__count" aria-live="polite"></p>`;
+      document.body.append(viewer);
+      viewer.addEventListener('click', (event) => {
+        if (event.target === viewer || event.target.closest('.lightbox__close')) viewer.close();
+        else if (event.target.closest('.lightbox__prev')) showPhoto(viewing - 1);
+        else if (event.target.closest('.lightbox__next')) showPhoto(viewing + 1);
+      });
+      viewer.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowLeft') showPhoto(viewing - 1);
+        if (event.key === 'ArrowRight') showPhoto(viewing + 1);
+      });
+    }
+    showPhoto(index);
+    if (typeof viewer.showModal === 'function') viewer.showModal(); else viewer.setAttribute('open', '');
+  }
+
+  document.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-photo]');
+    if (!item || !data.gallery.length) return;
+    event.preventDefault();
+    openViewer(Number(item.dataset.photo) || 0);
+  });
 
   function render() {
     renderHeader();

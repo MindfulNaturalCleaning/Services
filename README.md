@@ -3,9 +3,45 @@
 A static website (plain HTML, CSS and JavaScript — no build step). Business
 details are read live from a Google Sheet, so most updates never touch the code.
 
+## Editing the website (admin page)
+
+The private page `admin.html`
+(https://mindfulnaturalcleaning.github.io/Services/admin.html) edits everything
+the site reads from the sheet, without opening the sheet:
+
+- **Business details:** name, phone number, motto, and the email address quote
+  requests are sent to
+- **Logo:** upload a new one or paste a link
+- **Gallery:** upload photos of your work, put them in order, remove them. They
+  show on the Gallery page (with a full-screen viewer) and the first six in a
+  section on the home page. Both stay hidden until there is at least one photo.
+- **Background pictures:** the first is behind the home page headline, the
+  second is used on the other pages
+- **Services** and **service areas:** add, rename, reorder or remove
+
+Nothing changes on the site until **Save changes** is pressed; **Undo changes**
+throws away anything not yet saved. After saving, the site shows the changes
+within about 5 minutes (Google's delay in republishing the sheet).
+
+Uploaded pictures are resized on the phone or computer first, then saved in a
+Google Drive folder called **Website pictures** (made automatically in the
+Drive of the account that owns the script) and shared as "anyone with the link
+can view", which is what lets the website show them. Removing a picture on the
+admin page takes it off the website but leaves the file in that folder.
+
+The page asks for a passcode: `ADMIN_PASSCODE` in the script's Script
+Properties, or the manager passcode if `ADMIN_PASSCODE` is not set. The same
+lockout applies (10 wrong passcodes in 15 minutes locks it for 15 minutes). The
+admin and manager pages link to each other from their top bars. Neither is
+linked from the public site.
+
+If the page can't reach the Google script, it offers a **preview mode** that
+keeps changes in that browser only. That is how the page works in a preview
+copy of the site, where connections to Google are blocked.
+
 ## Updating the site from the Google Sheet
 
-Edit the sheet and the site picks up the change the next time a page loads
+The sheet can still be edited directly. Edit the sheet and the site picks up the change the next time a page loads
 (Google can take a few minutes to republish). One column per item:
 
 | Column | What it controls |
@@ -87,11 +123,11 @@ checkbox:
 Changes appear on the site the next time a page loads. The average rating and
 review count on the site are calculated from the shown reviews only.
 
-## The Google script (quotes, manager page and reviews)
+## The Google script (quotes, manager page, admin page and reviews)
 
 A small Google Apps Script attached to the sheet emails and saves quote requests,
-answers the manager page, saves new reviews and supplies the shown reviews to
-the site. The email address is read on Google's side, so the website
+answers the manager and admin pages, saves uploaded pictures to Google Drive,
+saves new reviews and supplies the shown reviews to the site. The email address is read on Google's side, so the website
 never needs to display it.
 
 One-time setup, done while signed in as the Google account that owns the sheet
@@ -102,15 +138,19 @@ One-time setup, done while signed in as the Google account that owns the sheet
    and save.
 3. Click Deploy › New deployment. Choose type **Web app**, set "Execute as" to
    **Me** and "Who has access" to **Anyone**, then Deploy.
-4. Approve the permissions Google asks for (access to the sheet and sending
-   email as you).
+4. Approve the permissions Google asks for (access to the sheet, sending
+   email as you, and Google Drive for uploaded pictures).
 5. Copy the web app URL (it ends in `/exec`) into `scriptUrl` in `js/config.js`.
 6. In Project Settings › Script Properties, add `MANAGER_PASSCODE` with the
-   passcode for the manager page.
+   passcode for the manager page, and optionally `ADMIN_PASSCODE` for the admin
+   page (without it, the admin page uses the manager passcode).
 
 To update the script later: paste the new version over the old one, save, then
 Deploy › Manage deployments › pencil icon › Version: **New version** › Deploy.
-That keeps the same URL. "New deployment" would create a different URL.
+That keeps the same URL. "New deployment" would create a different URL. The
+first version with the admin page also needs Google Drive access: if pictures
+won't upload after updating, open the script editor, choose `pictureFolder`
+from the function list, click Run, and approve the permissions it asks for.
 
 Changing the email only means editing the sheet. Google allows about 100 emails
 a day on a free account. If `scriptUrl` is blank, both forms open the visitor's
@@ -121,6 +161,8 @@ email app instead.
 - `index.html`, `services.html`, `about.html`, `areas.html`, `gallery.html`,
   `reviews.html`, `quote.html` — the public pages
 - `manager.html`, `js/manager.js` — the private manager page
+- `admin.html`, `js/admin.js` — the private admin page for editing the website
+- `img/` — the logo and stock background photos, used until the sheet's own load
 - `css/styles.css` — all styling (colors are defined at the top)
 - `js/config.js` — sheet link and form settings
 - `js/site.js` — loads the sheet and builds the header, footer and lists
