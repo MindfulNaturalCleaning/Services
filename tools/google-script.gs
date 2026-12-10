@@ -18,6 +18,8 @@
  *      background and gallery pictures) and upload pictures to Google Drive.
  *      Uses ADMIN_PASSCODE from Script Properties, or MANAGER_PASSCODE if that
  *      is not set.
+ *   6. Phone notifications: sends a notification through the free ntfy app to
+ *      the phones set up on the admin page whenever a quote request arrives.
  *
  * Setup steps are in README.md.
  */
@@ -43,6 +45,12 @@ var MAX_LIST_ITEMS = 60;
 var PICTURE_FOLDER = 'Website pictures';
 var MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 var PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+// Phone notifications go through ntfy (free app, no account). Phones subscribe
+// to a long random code (the "topic") shown only on the admin page, kept in
+// Script Properties as NOTIFY_TOPIC. Notifications carry the customer's name,
+// service and area, never their phone number or email.
+var NTFY_SERVER = 'https://ntfy.sh';
 
 var REVIEWS_TAB = 'Reviews';
 var REVIEW_HEADINGS = ['Date', 'Name', 'Rating', 'Review', 'Show'];
@@ -131,6 +139,14 @@ function sendQuote(p) {
   // Hitting Reply answers the customer directly when they left an email address.
   if (visitorEmail) message.replyTo = visitorEmail;
   MailApp.sendEmail(message);
+
+  // A notification problem must not turn a delivered request into an error.
+  try {
+    var summary = [clean(p.service, 80), clean(p.property, 40), clean(p.area, 80)].filter(function (v) { return v; }).join(' · ');
+    pushNotification('New quote request from ' + name, (summary || 'Open the manager page to see the details.') + '\nTap to open quote requests.');
+  } catch (err) {
+    console.error('Could not send the phone notification: ' + err);
+  }
 
   return { ok: true };
 }
@@ -430,8 +446,62 @@ function adminAction(p) {
     case 'get': return { ok: true, settings: readSettings() };
     case 'save': return saveSettings(p.settings);
     case 'upload': return uploadPicture(p);
+    case 'notify-get': return { ok: true, topic: notifyTopic() };
+    case 'notify-on': return { ok: true, topic: newNotifyTopic() };
+    case 'notify-off':
+      PropertiesService.getScriptProperties().deleteProperty('NOTIFY_TOPIC');
+      return { ok: true, topic: '' };
+    case 'notify-test':
+      if (!notifyTopic()) return { ok: false, error: 'Phone notifications are turned off.' };
+      return pushNotification('Test notification', 'Quote requests from the website will show up like this.\nTap to open quote requests.')
+        ? { ok: true }
+        : { ok: false, error: 'The notification service didn’t accept it. Try again in a minute.' };
     default: return { ok: false, error: 'Unknown action.' };
   }
+}
+
+// Run this once by hand from the Apps Script editor (choose authorizeAll, then
+// Run) after an update that needs new permissions. It asks Google for every
+// permission the script uses (sheet, email, Drive, external services) and
+// changes nothing.
+function authorizeAll() {
+  SpreadsheetApp.getActiveSpreadsheet().getName();
+  MailApp.getRemainingDailyQuota();
+  DriveApp.getRootFolder().getName();
+  UrlFetchApp.getRequest(NTFY_SERVER);
+  console.log('All permissions are approved.');
+}
+
+/* ---------- phone notifications ---------- */
+
+function notifyTopic() {
+  return PropertiesService.getScriptProperties().getProperty('NOTIFY_TOPIC') || '';
+}
+
+// A new code replaces the old one, so phones subscribed to the old code stop
+// getting notifications.
+function newNotifyTopic() {
+  var topic = 'mncs-' + Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+  PropertiesService.getScriptProperties().setProperty('NOTIFY_TOPIC', topic);
+  return topic;
+}
+
+// Sends one notification to every phone subscribed to the code. Tapping it
+// opens the manager page. Returns false when it couldn't be sent.
+function pushNotification(title, message) {
+  var topic = notifyTopic();
+  if (!topic) return false;
+  var res = UrlFetchApp.fetch(NTFY_SERVER, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify({ topic: topic, title: title, message: message, tags: ['broom'], priority: 4, click: MANAGER_PAGE_URL })
+  });
+  if (res.getResponseCode() >= 300) {
+    console.error('ntfy refused the notification: ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200));
+    return false;
+  }
+  return true;
 }
 
 // Where each website detail lives: { key: { tab, column } }, column 0 when the

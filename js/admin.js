@@ -121,6 +121,8 @@
     draft = null;
     store.clear();
     $('#editor').innerHTML = '';
+    $('#notify').innerHTML = '';
+    notifyTopic = null;
     showLogin(text);
   }
 
@@ -157,6 +159,7 @@
     } catch (e) { /* no saved copy */ }
     showApp();
     setSaved(normalize(base));
+    renderNotify();
   });
 
   $('#lock').addEventListener('click', () => signOut());
@@ -169,6 +172,7 @@
       const { settings } = await api('get');
       setSaved(normalize(settings));
       note('');
+      loadNotify();
     } catch (err) {
       if (!passcode) return; // signed out by the script
       if (err.offline) showLogin(err.message, true);
@@ -510,6 +514,135 @@
   editor.addEventListener('error', (event) => {
     if (event.target.tagName === 'IMG') event.target.outerHTML = brokenNote();
   }, true);
+
+  /* ---------- phone notifications ---------- */
+
+  // The ntfy code phones subscribe to: '' when off, null while unknown.
+  let notifyTopic = null;
+  let notifyMsg = null; // { text, isError }
+  let notifyBusy = false;
+  let armed = '';       // a Turn off / New code button waiting for its second tap
+  let armTimer = 0;
+
+  const NOTIFY_HELP = 'Get a notification on your phone the moment someone requests a quote. It only goes to phones set up here, using the free ntfy app.';
+
+  async function loadNotify() {
+    notifyMsg = { text: 'Checking…' };
+    renderNotify();
+    try {
+      notifyTopic = (await api('notify-get')).topic || '';
+      notifyMsg = null;
+    } catch (err) {
+      notifyTopic = null;
+      notifyMsg = { text: /Unknown action/.test(err.message)
+        ? 'The Google script needs updating for this. Paste in the new tools/google-script.gs and deploy a new version.'
+        : err.message, isError: true };
+    }
+    renderNotify();
+  }
+
+  function renderNotify() {
+    const el = $('#notify');
+    const head = '<h2 id="notify-title">Phone notifications</h2>';
+    const msg = notifyMsg ? `<p class="adm-notify__msg${notifyMsg.isError ? ' is-error' : ''}" role="status">${esc(notifyMsg.text)}</p>` : '<p class="adm-notify__msg" role="status"></p>';
+    const dis = notifyBusy ? ' disabled' : '';
+
+    if (preview) {
+      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p><p class="adm-empty">Phone notifications can be set up on the live admin page, not in preview mode.</p>`;
+      return;
+    }
+    if (notifyTopic === null) {
+      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p>${msg}<button type="button" class="btn btn--ghost" data-notify="retry"${dis}>Try again</button>`;
+      return;
+    }
+    if (!notifyTopic) {
+      el.innerHTML = `${head}<p class="adm-hint">${NOTIFY_HELP}</p>
+        <button type="button" class="btn btn--primary" data-notify="on"${dis}>Set up phone notifications</button>${msg}`;
+      return;
+    }
+    const armedLabel = (which, label) => (armed === which ? 'Tap again to confirm' : label);
+    el.innerHTML = `${head}
+      <p class="adm-hint">Notifications are on. Do this on each phone that should get them:</p>
+      <ol class="adm-steps">
+        <li>Install the free <strong>ntfy</strong> app:
+          <a href="https://apps.apple.com/us/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> ·
+          <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a>.
+          Allow notifications when it asks.</li>
+        <li>In the app, tap <strong>+</strong>, enter this code as the topic, and tap <strong>Subscribe</strong>.
+          <div class="adm-code">
+            <code id="notify-topic">${esc(notifyTopic)}</code>
+            <button type="button" class="adm-mini adm-mini--wide" data-notify="copy">Copy</button>
+          </div></li>
+        <li>Tap <strong>Send a test</strong> below and check that it arrives.</li>
+      </ol>
+      <div class="adm-notify__btns">
+        <button type="button" class="btn btn--primary" data-notify="test"${dis}>Send a test</button>
+        <button type="button" class="btn btn--ghost" data-notify="reset"${dis}>${armedLabel('reset', 'New code')}</button>
+        <button type="button" class="btn btn--danger" data-notify="off"${dis}>${armedLabel('off', 'Turn off')}</button>
+      </div>
+      ${msg}
+      <p class="adm-hint">Keep the code private: any phone subscribed to it gets the notifications. <strong>New code</strong> stops every phone set up so far, so a lost phone or a former staff member no longer gets them; then set up again the phones that should. Notifications show the customer’s name, service and area (not their phone number or email), and tapping one opens the quote requests page.</p>`;
+  }
+
+  async function notifyAction(action, done) {
+    notifyBusy = true;
+    notifyMsg = { text: 'Working…' };
+    renderNotify();
+    try {
+      const result = await api(action);
+      if ('topic' in result) notifyTopic = result.topic || '';
+      notifyMsg = { text: done };
+    } catch (err) {
+      notifyMsg = { text: err.message, isError: true };
+    }
+    notifyBusy = false;
+    if (passcode) renderNotify();
+  }
+
+  // Turning off or changing the code affects every phone, so it takes a second tap.
+  function confirmTap(which) {
+    if (armed === which) {
+      armed = '';
+      clearTimeout(armTimer);
+      return true;
+    }
+    armed = which;
+    clearTimeout(armTimer);
+    armTimer = setTimeout(() => { armed = ''; renderNotify(); }, 5000);
+    renderNotify();
+    return false;
+  }
+
+  $('#notify').addEventListener('click', async (event) => {
+    const el = event.target.closest('[data-notify]');
+    if (!el || el.disabled) return;
+    switch (el.dataset.notify) {
+      case 'retry': return loadNotify();
+      case 'on': return notifyAction('notify-on', 'Notifications are on. Set up your phone with the steps above.');
+      case 'test': return notifyAction('notify-test', 'Test sent. It should arrive on every phone set up with this code within a few seconds.');
+      case 'reset':
+        if (confirmTap('reset')) notifyAction('notify-on', 'New code made. Phones on the old code no longer get notifications; set up your phones again with this one.');
+        return;
+      case 'off':
+        if (confirmTap('off')) notifyAction('notify-off', 'Phone notifications are off.');
+        return;
+      case 'copy': {
+        const code = $('#notify-topic');
+        try {
+          await navigator.clipboard.writeText(notifyTopic);
+          el.textContent = 'Copied';
+        } catch (e) {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          el.textContent = 'Selected';
+        }
+        setTimeout(() => { el.textContent = 'Copy'; }, 2000);
+      }
+    }
+  });
 
   /* ---------- saving ---------- */
 

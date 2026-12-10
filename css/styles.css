@@ -529,6 +529,21 @@ label .adm-hint { margin-bottom: 0; }
 .adm-logo__actions { flex: 1 1 240px; display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; min-width: 0; }
 .adm-logo__actions .adm-link { width: 100%; }
 
+.adm-steps { margin: 0 0 1.1rem; padding-left: 1.3rem; display: grid; gap: .7rem; font-size: .95rem; }
+.adm-steps li::marker { font-weight: 700; color: var(--moss); }
+.adm-code { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; }
+.adm-code code {
+  flex: 1 1 260px; min-width: 0; padding: .6rem .8rem; overflow-wrap: anywhere; user-select: all;
+  font: 600 .9rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--cream); border: 1.5px solid var(--line); border-radius: 10px; color: var(--forest);
+}
+.adm-notify__btns { display: flex; flex-wrap: wrap; gap: .6rem; }
+.adm-notify__btns .btn { padding: .7rem 1.2rem; font-size: .95rem; }
+.adm-notify__msg { min-height: 1.4em; margin: .75rem 0 0; font-weight: 600; font-size: .95rem; color: var(--moss); }
+.adm-notify__msg:empty { display: none; }
+.adm-notify__msg.is-error { color: var(--danger); }
+#notify > .btn + .adm-notify__msg { margin-top: .75rem; }
+
 .adm-savebar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
   background: var(--white); border-top: 1px solid var(--line); box-shadow: 0 -12px 28px -22px rgba(18, 51, 42, .6);

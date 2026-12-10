@@ -35,6 +35,26 @@ lockout applies (10 wrong passcodes in 15 minutes locks it for 15 minutes). The
 admin and manager pages link to each other from their top bars. Neither is
 linked from the public site.
 
+### Phone notifications for quote requests
+
+The **Phone notifications** section of the admin page sends a notification to
+chosen phones whenever someone requests a quote, using the free **ntfy** app
+(iPhone and Android, no account needed). **Set up phone notifications** makes a
+long private code; on each phone, install ntfy, tap **+**, enter the code as the
+topic and subscribe, then use **Send a test**. Only phones subscribed to the
+code get notifications, and the code is only shown on the admin page.
+
+- **New code** stops every phone set up so far (for a lost phone or someone who
+  shouldn't get them any more); set up the right phones again with the new code.
+- **Turn off** stops notifications altogether. On a single phone, unsubscribe in
+  the ntfy app.
+- A notification shows the customer's name, service, type of space and area
+  (not their phone number or email). Tapping it opens the manager page.
+- It goes through the public ntfy.sh service, which passes along those few
+  details. The quote email is still sent as before.
+
+The code is kept in Script Properties as `NOTIFY_TOPIC`.
+
 If the page can't reach the Google script, it offers a **preview mode** that
 keeps changes in that browser only. That is how the page works in a preview
 copy of the site, where connections to Google are blocked.
@@ -139,7 +159,8 @@ One-time setup, done while signed in as the Google account that owns the sheet
 3. Click Deploy › New deployment. Choose type **Web app**, set "Execute as" to
    **Me** and "Who has access" to **Anyone**, then Deploy.
 4. Approve the permissions Google asks for (access to the sheet, sending
-   email as you, and Google Drive for uploaded pictures).
+   email as you, Google Drive for uploaded pictures, and connecting to an
+   external service for phone notifications).
 5. Copy the web app URL (it ends in `/exec`) into `scriptUrl` in `js/config.js`.
 6. In Project Settings › Script Properties, add `MANAGER_PASSCODE` with the
    passcode for the manager page, and optionally `ADMIN_PASSCODE` for the admin
@@ -147,10 +168,11 @@ One-time setup, done while signed in as the Google account that owns the sheet
 
 To update the script later: paste the new version over the old one, save, then
 Deploy › Manage deployments › pencil icon › Version: **New version** › Deploy.
-That keeps the same URL. "New deployment" would create a different URL. The
-first version with the admin page also needs Google Drive access: if pictures
-won't upload after updating, open the script editor, choose `pictureFolder`
-from the function list, click Run, and approve the permissions it asks for.
+That keeps the same URL. "New deployment" would create a different URL. When
+an update needs a new permission (Google Drive for pictures, or connecting to
+an external service for phone notifications), it has to be approved once: open
+the script editor, choose `authorizeAll` from the function list, click Run,
+and approve what it asks for.
 
 Changing the email only means editing the sheet. Google allows about 100 emails
 a day on a free account. If `scriptUrl` is blank, both forms open the visitor's
