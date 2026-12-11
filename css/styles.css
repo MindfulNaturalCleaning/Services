@@ -469,6 +469,15 @@ svg { width: 1.15em; height: 1.15em; flex: none; }
 .cal-chip--inspection { background: var(--insp-bg); color: var(--insp-ink); }
 .cal-chip--job { background: var(--sage); color: var(--forest); }
 .cal-chip.is-done { opacity: .55; text-decoration: line-through; }
+/* Later visits of a repeating job: outlined rather than filled. */
+.cal-chip.is-projected { background: transparent; box-shadow: inset 0 0 0 1.5px var(--fern); }
+.cal-visit.is-projected { border-left-style: dashed; }
+.mgr-repeat {
+  display: inline-flex; align-items: center; gap: .35rem; margin: 0 0 .4rem .35rem; padding: .2rem .7rem;
+  border-radius: 999px; background: var(--mint); color: var(--moss); font-weight: 700; font-size: .85rem;
+}
+.mgr-repeat svg { width: 1rem; height: 1rem; }
+.mgr-form .optional { font-weight: 400; color: var(--muted); }
 .cal-more { font-size: .7rem; font-weight: 700; color: var(--muted); }
 .cal-dots { display: none; justify-content: center; gap: 3px; margin-top: auto; }
 .cal-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
@@ -516,20 +525,25 @@ svg { width: 1.15em; height: 1.15em; flex: none; }
 .adm-offer p { font-size: .95rem; }
 .adm-preview { margin: 0 0 1rem; padding: .85rem 1rem; background: #fbe9c4; color: #5c3f0b; border-radius: 4px 18px 4px 18px; font-size: .95rem; }
 /* Staff tabs: Quote requests (manager.html) and Website details (admin.html). */
-.staff-tabs { border-top: 1px solid rgba(255, 255, 255, .12); }
-.staff-tabs__in { display: flex; gap: .25rem; }
+/* Two big buttons: the current one is cream, the other outlined. */
+.staff-tabs { padding-block: .65rem .8rem; border-top: 1px solid rgba(255, 255, 255, .12); }
+.staff-tabs__in { display: grid; grid-template-columns: repeat(2, minmax(0, 280px)); gap: .6rem; }
 .staff-tabs a {
-  position: relative; padding: .75rem 1rem; color: var(--sage);
-  font-weight: 700; font-size: .95rem; text-decoration: none; white-space: nowrap;
+  display: flex; align-items: center; justify-content: center; gap: .55rem; min-width: 0;
+  padding: .8rem 1rem; border-radius: 14px; border: 2px solid rgba(255, 255, 255, .35);
+  background: rgba(255, 255, 255, .08); color: var(--white);
+  font-weight: 800; font-size: 1.02rem; text-decoration: none; white-space: nowrap;
+  transition: background .2s, border-color .2s;
 }
-.staff-tabs a:first-child { padding-left: 0; }
-.staff-tabs a:hover { color: var(--white); }
-.staff-tabs a[aria-current="page"] { color: var(--white); }
-.staff-tabs a[aria-current="page"]::after {
-  content: ''; position: absolute; left: 1rem; right: 1rem; bottom: 0; height: 3px;
-  border-radius: 3px 3px 0 0; background: var(--honey);
+.staff-tabs a:hover { background: rgba(255, 255, 255, .18); border-color: rgba(255, 255, 255, .6); }
+.staff-tabs a[aria-current="page"] { background: var(--cream); border-color: var(--honey); color: var(--forest); box-shadow: 0 6px 16px -10px rgba(0, 0, 0, .6); }
+.staff-tabs a svg { width: 1.3rem; height: 1.3rem; }
+.staff-tabs a[aria-current="page"] svg { color: var(--moss); }
+.staff-tabs span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  .staff-tabs__in { grid-template-columns: 1fr 1fr; }
+  .staff-tabs a { padding: .75rem .5rem; font-size: .95rem; gap: .4rem; }
 }
-.staff-tabs a[aria-current="page"]:first-child::after { left: 0; }
 
 .adm-card { margin-bottom: 1rem; padding: 1.4rem 1.5rem; background: var(--white); border: 1px solid var(--line); box-shadow: var(--shadow-sm); scroll-margin-top: 90px; }
 .adm-card h2 { display: flex; align-items: center; gap: .55rem; font-size: 1.4rem; margin-bottom: .35rem; }

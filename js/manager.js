@@ -47,11 +47,21 @@
 
   async function api(action, extra = {}) {
     if (!CFG.scriptUrl) throw new Error('The website is not connected to the Google script.');
-    const res = await fetch(CFG.scriptUrl, {
-      method: 'POST',
-      body: new URLSearchParams({ form: 'manager', action, passcode, ...extra })
-    });
-    const result = await res.json();
+    let res;
+    try {
+      res = await fetch(CFG.scriptUrl, {
+        method: 'POST',
+        body: new URLSearchParams({ form: 'manager', action, passcode, ...extra })
+      });
+    } catch (e) {
+      throw new Error('This page can’t reach the Google script. Check your internet connection and try again.');
+    }
+    let result;
+    try {
+      result = await res.json();
+    } catch (e) {
+      throw new Error('The Google script sent back something unexpected. Try again in a minute.');
+    }
     if (result.wrongPasscode || result.locked) {
       // A passcode borrowed from the other tab may just be a different one: ask quietly.
       signOut(borrowed && !result.locked ? '' : result.error);
@@ -246,6 +256,9 @@
   function googleCalendarUrl(r, which) {
     const e = eventParts(r, which);
     const q = new URLSearchParams({ action: 'TEMPLATE', text: e.title, dates: `${stamp(e.start)}/${stamp(e.end)}`, details: e.notes, location: e.location });
+    // A repeating job goes on the calendar as a repeating event.
+    const rule = which === 'job' ? repeatRule(r) : '';
+    if (rule) q.set('recur', `RRULE:${rule}`);
     return 'https://calendar.google.com/calendar/render?' + q.toString();
   }
 
@@ -285,14 +298,44 @@
   /* ---------- forms ---------- */
 
   // Each form edits a set of fields and, when it moves the request on, sets a status.
+  const CUSTOMER = ['name', 'phone', 'email', 'service'];
   const FORMS = {
     inspect: { title: 'Book the inspection', fields: ['address', 'notes', 'inspectionAt'], status: 'Inspection', save: 'Move to inspections' },
-    quote: { title: 'Quote given: book the job', fields: ['quote', 'quoteNotes', 'jobAt', 'jobHours', 'address'], status: 'Job', save: 'Move to jobs' },
-    skip: { title: 'Quoted without a visit: book the job', fields: ['address', 'notes', 'quote', 'quoteNotes', 'jobAt', 'jobHours'], status: 'Job', save: 'Move to jobs' },
-    editInspection: { title: 'Edit inspection', fields: ['address', 'notes', 'inspectionAt'], save: 'Save changes' },
-    editJob: { title: 'Edit job', fields: ['address', 'notes', 'quote', 'quoteNotes', 'jobAt', 'jobHours'], save: 'Save changes' },
-    create: { title: 'Add a job', fields: ['name', 'phone', 'email', 'service', 'address', 'notes', 'quote', 'quoteNotes', 'jobAt', 'jobHours'], save: 'Add job' }
+    quote: { title: 'Quote given: book the job', fields: ['quote', 'quoteNotes', 'jobAt', 'jobHours', 'repeats', 'repeatUntil', 'address'], status: 'Job', save: 'Move to jobs' },
+    skip: { title: 'Quoted without a visit: book the job', fields: ['address', 'notes', 'quote', 'quoteNotes', 'jobAt', 'jobHours', 'repeats', 'repeatUntil'], status: 'Job', save: 'Move to jobs' },
+    editInspection: { title: 'Edit inspection', fields: [...CUSTOMER, 'address', 'notes', 'inspectionAt'], save: 'Save changes' },
+    editJob: { title: 'Edit job', fields: ['jobAt', 'jobHours', 'repeats', 'repeatUntil', 'quote', 'quoteNotes', ...CUSTOMER, 'address', 'notes'], save: 'Save changes' },
+    editDone: { title: 'Edit finished job', fields: ['jobAt', 'jobHours', 'quote', 'quoteNotes', ...CUSTOMER, 'address', 'notes'], save: 'Save changes' },
+    create: { title: 'Add a job', fields: [...CUSTOMER, 'address', 'jobAt', 'jobHours', 'repeats', 'repeatUntil', 'quote', 'quoteNotes', 'notes'], save: 'Add job' }
   };
+
+  // How a job can repeat, as the Google script stores it.
+  const REPEATS = [['', 'Doesn’t repeat'], ['weekly', 'Every week'], ['biweekly', 'Every 2 weeks'], ['4weeks', 'Every 4 weeks'], ['monthly', 'Every month']];
+  const repeatName = (r) => (REPEATS.find(([v]) => v && v === r.repeats) || [])[1] || '';
+  const niceDay = (day) => {
+    const m = String(day || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  };
+  const repeatPill = (r) => (repeatName(r)
+    ? `<p class="mgr-repeat">${svgRepeat}${esc(repeatName(r))}${r.repeatUntil ? ` until ${esc(niceDay(r.repeatUntil))}` : ''}</p>`
+    : '');
+  const svgRepeat = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>';
+
+  // The date after `d` for a repeat, at the same time of day (matches the script).
+  function nextRepeat(d, repeats) {
+    const days = { weekly: 7, biweekly: 14, '4weeks': 28 }[repeats];
+    if (days) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, d.getHours(), d.getMinutes());
+    const lastDay = new Date(d.getFullYear(), d.getMonth() + 2, 0).getDate();
+    return new Date(d.getFullYear(), d.getMonth() + 1, Math.min(d.getDate(), lastDay), d.getHours(), d.getMinutes());
+  }
+
+  // For calendar apps: "biweekly" + "2027-03-01" → "FREQ=WEEKLY;INTERVAL=2;UNTIL=20270301T235959".
+  function repeatRule(r) {
+    const freq = { weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2', '4weeks': 'FREQ=WEEKLY;INTERVAL=4', monthly: 'FREQ=MONTHLY' }[r.repeats];
+    if (!freq) return '';
+    const m = String(r.repeatUntil || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return freq + (m ? `;UNTIL=${m[1]}${m[2]}${m[3]}T235959` : '');
+  }
   const NEW_JOB = '__new';
 
   // The services listed on the website, for suggestions when adding a job.
@@ -328,6 +371,12 @@
         const options = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].map((h) => `<option value="${h}"${h === current ? ' selected' : ''}>${h} hour${h === 1 ? '' : 's'}</option>`).join('');
         return `<label>Job length <select name="jobHours">${options}</select></label>`;
       }
+      case 'repeats': {
+        const options = REPEATS.map(([v, label]) => `<option value="${v}"${(r.repeats || '') === v ? ' selected' : ''}>${label}</option>`).join('');
+        return `<label>Repeats <select name="repeats">${options}</select></label>`;
+      }
+      case 'repeatUntil':
+        return `<label>Repeat until <span class="optional">(optional)</span> <input type="date" name="repeatUntil" value="${esc(r.repeatUntil)}"></label>`;
     }
     return '';
   }
@@ -409,14 +458,15 @@
   function jobCard(r) {
     return card(r, `
       <div class="mgr-card__head">
-        <label class="mgr-done" title="Mark the job as done">
-          <input type="checkbox" data-done aria-label="Mark ${esc(r.name)} as done">
+        <label class="mgr-done" title="${r.repeats ? 'Mark this visit as done (the next one is booked automatically)' : 'Mark the job as done'}">
+          <input type="checkbox" data-done aria-label="Mark ${esc(r.name)}${r.repeats ? '’s visit' : ''} as done">
           <span></span>
         </label>
         <div class="mgr-card__body">
           <span class="mgr-stage mgr-stage--job">Job</span>
           <h2>${esc(r.name)}</h2>
           ${whenPill(r.jobAt, ` · ${esc(r.jobHours)} h`, 'No job date yet')}
+          ${repeatPill(r)}
           <p class="mgr-price${r.quote ? '' : ' is-missing'}">Quote: <strong>${r.quote ? esc(r.quote) : 'not entered – tap Edit to add it'}</strong></p>
           ${addressLine(r)}
           <p class="mgr-meta">${contactLine(r)}</p>
@@ -443,12 +493,12 @@
           <p class="mgr-meta">${contactLine(r)}</p>
         </div>
       </div>
-      <div class="mgr-actions">
+      ${isOpen(r) ? formHtml(r, openForm.kind) : `<div class="mgr-actions">
         ${done
-          ? '<button type="button" class="btn btn--ghost" data-move="Job">Move back to jobs</button>'
+          ? '<button type="button" class="btn btn--ghost" data-open="editDone">Edit</button><button type="button" class="btn btn--ghost" data-move="Job">Move back to jobs</button>'
           : `<button type="button" class="btn btn--ghost" data-move="${r.jobAt || r.quote ? 'Job' : r.inspectionAt ? 'Inspection' : 'New'}">Reopen</button>`}
         <button type="button" class="btn btn--danger" data-delete>Delete</button>
-      </div>`);
+      </div>`}`);
   }
 
   const emptyState = (title, text) => `<div class="empty leaf"><h3>${title}</h3><p>${text}</p></div>`;
@@ -471,7 +521,20 @@
       const inspection = parseWhen(r.inspectionAt);
       if (inspection) out.push({ r, which: 'inspection', start: inspection, end: new Date(inspection.getTime() + INSPECTION_HOURS * 3600000) });
       const job = r.status === 'Job' || r.status === 'Done' ? parseWhen(r.jobAt) : null;
-      if (job) out.push({ r, which: 'job', start: job, end: new Date(job.getTime() + (Number(r.jobHours) || 2) * 3600000) });
+      const length = (Number(r.jobHours) || 2) * 3600000;
+      if (job) out.push({ r, which: 'job', start: job, end: new Date(job.getTime() + length) });
+      // A repeating job's later visits, up to its end date or 18 months ahead.
+      if (job && r.status === 'Job' && r.repeats) {
+        const until = r.repeatUntil ? new Date(`${r.repeatUntil}T23:59`) : null;
+        const horizon = new Date();
+        horizon.setMonth(horizon.getMonth() + 18);
+        let next = job;
+        for (let i = 0; i < 400; i++) {
+          next = nextRepeat(next, r.repeats);
+          if (next > horizon || (until && next > until)) break;
+          out.push({ r, which: 'job', projected: true, start: next, end: new Date(next.getTime() + length) });
+        }
+      }
     });
     return out.sort((a, b) => a.start - b.start);
   }
@@ -483,15 +546,34 @@
   const tabFor = (r) => ({ New: 'New', Inspection: 'Inspection', Job: 'Job', Done: 'Finished' }[r.status] || 'New');
   const TAB_NAMES = { New: 'New', Inspection: 'Inspections', Job: 'Jobs', Finished: 'Finished' };
 
+  // The edit form a calendar visit opens: inspections, booked jobs, finished jobs.
+  const editKind = (v) => (v.which === 'inspection' ? 'editInspection' : v.r.status === 'Done' ? 'editDone' : 'editJob');
+
+  function visitActions(v) {
+    const r = v.r;
+    const where = tabFor(r);
+    if (v.projected) {
+      return `<p class="mgr-hint">This repeat is booked automatically when the visit before it is marked done.</p>
+        <div class="mgr-actions"><button type="button" class="btn btn--primary" data-goto="Job" data-kind="editJob">Edit repeating job</button></div>`;
+    }
+    const kind = editKind(v);
+    if (isOpen(r) && openForm.kind === kind) return formHtml(r, kind);
+    return `<div class="mgr-actions">
+      <button type="button" class="btn btn--primary" data-open="${kind}">Edit</button>
+      ${r.status === 'Done' ? '' : calendarButtons(r, v.which)}
+      <button type="button" class="btn btn--ghost" data-goto="${where}">Open in ${TAB_NAMES[where]}</button>
+    </div>`;
+  }
+
   function visitCard(v) {
     const r = v.r;
     const job = v.which === 'job';
     const done = job && r.status === 'Done';
-    const where = tabFor(r);
-    return `<article class="mgr-card leaf cal-visit cal-visit--${v.which}" data-id="${esc(r.id)}">
-      <span class="mgr-stage${job ? ' mgr-stage--job' : ''}">${job ? 'Cleaning' : 'Inspection'}${done ? ' · done' : ''}</span>
+    return `<article class="mgr-card leaf cal-visit cal-visit--${v.which}${v.projected ? ' is-projected' : ''}${!v.projected && isOpen(r) && openForm.kind === editKind(v) ? ' is-open' : ''}" data-id="${esc(r.id)}">
+      <span class="mgr-stage${job ? ' mgr-stage--job' : ''}">${job ? 'Cleaning' : 'Inspection'}${done ? ' · done' : ''}${v.projected ? ' · repeat' : ''}</span>
       <h2>${esc(r.name)}</h2>
       <p class="mgr-when">${esc(`${clock(v.start)} – ${clock(v.end)}`)}${job ? ` · ${esc(r.jobHours)} h` : ''}</p>
+      ${job ? repeatPill(r) : ''}
       ${job ? `<p class="mgr-price${r.quote ? '' : ' is-missing'}">Quote: <strong>${r.quote ? esc(r.quote) : 'not entered'}</strong></p>` : ''}
       ${addressLine(r) || '<p class="mgr-meta">No address yet</p>'}
       <p class="mgr-meta">${contactLine(r)}</p>
@@ -499,10 +581,7 @@
       ${job ? block('Quote notes', r.quoteNotes) : ''}
       ${block('Notes', r.notes)}
       ${block('Customer', r.message, true)}
-      <div class="mgr-actions">
-        ${done ? '' : calendarButtons(r, v.which)}
-        <button type="button" class="btn btn--ghost" data-goto="${where}">Open in ${TAB_NAMES[where]}</button>
-      </div>
+      ${visitActions(v)}
     </article>`;
   }
 
@@ -527,7 +606,7 @@
       const list = byDay.get(key) || [];
       const label = new Date(y, m, d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
       const chips = list.slice(0, 3).map((v) =>
-        `<span class="cal-chip cal-chip--${v.which}${v.which === 'job' && v.r.status === 'Done' ? ' is-done' : ''}">${esc(shortClock(v.start))} ${esc(firstName(v.r.name))}</span>`).join('');
+        `<span class="cal-chip cal-chip--${v.which}${v.which === 'job' && v.r.status === 'Done' ? ' is-done' : ''}${v.projected ? ' is-projected' : ''}">${esc(shortClock(v.start))} ${esc(firstName(v.r.name))}</span>`).join('');
       const more = list.length > 3 ? `<span class="cal-more">+${list.length - 3} more</span>` : '';
       const dots = list.slice(0, 4).map((v) => `<i class="cal-dot cal-dot--${v.which}"></i>`).join('');
       cells.push(`<button type="button" class="cal-cell${key === today ? ' is-today' : ''}${key === calDay ? ' is-selected' : ''}" data-day="${key}" aria-pressed="${key === calDay}" aria-label="${esc(label)}${list.length ? `, ${list.length} visit${list.length === 1 ? '' : 's'}` : ''}">
@@ -723,7 +802,7 @@
   // On the Jobs tab: an "Add a job" button, or the form for it once tapped.
   function addJobArea() {
     if (openForm && openForm.id === NEW_JOB) {
-      const blank = { id: NEW_JOB, name: '', phone: '', email: '', service: '', address: '', notes: '', quote: '', quoteNotes: '', jobAt: '', jobHours: 2 };
+      const blank = { id: NEW_JOB, name: '', phone: '', email: '', service: '', address: '', notes: '', quote: '', quoteNotes: '', jobAt: '', jobHours: 2, repeats: '', repeatUntil: '' };
       return `<article class="mgr-card leaf is-open" data-id="${NEW_JOB}">${formHtml(blank, 'create')}</article>`;
     }
     return `<div class="mgr-toolbar"><button type="button" class="btn btn--primary" data-add-job>
@@ -802,11 +881,19 @@
     }
     const go = event.target.closest('[data-goto]');
     if (go) {
+      const id = go.closest('[data-id]')?.dataset.id;
       tab = go.dataset.goto;
-      openForm = null;
+      // "Edit repeating job" opens the job's edit form on the Jobs tab.
+      openForm = go.dataset.kind && id ? { id, kind: go.dataset.kind } : null;
       note('');
       render();
-      window.scrollTo(0, 0);
+      const target = openForm && $(`[data-id="${CSS.escape(id)}"]`);
+      if (target) {
+        target.scrollIntoView({ block: 'start' });
+        $('.mgr-form input, .mgr-form select', target)?.focus({ preventScroll: true });
+      } else {
+        window.scrollTo(0, 0);
+      }
     }
   });
 
@@ -839,7 +926,9 @@
     if (!('done' in event.target.dataset)) return;
     const cardEl = event.target.closest('[data-id]');
     const r = byId(cardEl.dataset.id);
-    save(cardEl, { status: 'Done' }, `${r.name} marked as done.`);
+    save(cardEl, { status: 'Done' }, r.repeats
+      ? `${r.name}: this visit is in Finished and the next one is booked.`
+      : `${r.name} marked as done.`);
   });
 
   $('#list').addEventListener('submit', (event) => {
@@ -849,6 +938,12 @@
     const cardEl = form.closest('[data-id]');
     const changes = {};
     spec.fields.forEach((f) => { changes[f] = form.elements[f].value; });
+    if (changes.repeats && !changes.jobAt) {
+      note('Add the job date and time so the repeats know when to start.', true);
+      form.elements.jobAt.focus();
+      return;
+    }
+    if (!changes.repeats && 'repeatUntil' in changes) changes.repeatUntil = '';
     if (form.dataset.kind === 'create') return createJob(cardEl, changes);
     const r = byId(cardEl.dataset.id);
     if (spec.status) changes.status = spec.status;

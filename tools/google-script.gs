@@ -63,9 +63,15 @@ var EMAIL_ON_NEW_REVIEW = false;
 // The Requests tab is the manager page's storage. Columns are found by heading.
 var REQUESTS = {
   name: 'Requests',
-  headings: ['Status', 'Received', 'Name', 'Phone', 'Email', 'Area', 'Service', 'Type of space', 'How often', 'Customer message', 'Address', 'Notes', 'Inspection at', 'Quote', 'Quote notes', 'Job at', 'Job hours', 'ID'],
-  widths: [95, 150, 160, 125, 210, 180, 150, 115, 150, 300, 240, 300, 160, 90, 300, 160, 75, 80]
+  headings: ['Status', 'Received', 'Name', 'Phone', 'Email', 'Area', 'Service', 'Type of space', 'How often', 'Customer message', 'Address', 'Notes', 'Inspection at', 'Quote', 'Quote notes', 'Job at', 'Job hours', 'ID', 'Repeats', 'Repeat until'],
+  widths: [95, 150, 160, 125, 210, 180, 150, 115, 150, 300, 240, 300, 160, 90, 300, 160, 75, 80, 110, 120],
+  // Tabs made before repeating jobs have only the first 18 headings; the
+  // newer columns are added after them, keeping everything already there.
+  baseColumns: 18
 };
+// How a job can repeat. When a repeating job is marked done, that visit is
+// kept as a finished copy and the job moves on to its next date.
+var REPEATS = ['weekly', 'biweekly', '4weeks', 'monthly'];
 // New: just arrived. Inspection: visit booked to see the place and quote.
 // Job: quote given, cleaning booked. Done: finished. Closed: not going ahead.
 var STATUSES = ['New', 'Inspection', 'Job', 'Done', 'Closed'];
@@ -74,12 +80,41 @@ var WRAPPED_COLUMNS = ['Customer message', 'Address', 'Notes', 'Quote notes'];
 
 // What the manager page may change, with the most characters allowed for each.
 // Dates are handled separately.
-var EDITABLE = { address: ['Address', 300], notes: ['Notes', 2000], quote: ['Quote', 60], quoteNotes: ['Quote notes', 2000] };
+var EDITABLE = {
+  name: ['Name', 80], phone: ['Phone', 30], email: ['Email', 120], service: ['Service', 80],
+  address: ['Address', 300], notes: ['Notes', 2000], quote: ['Quote', 60], quoteNotes: ['Quote notes', 2000]
+};
 
 // Wrong passcodes allowed in a 15-minute window before the manager page locks.
 var MAX_WRONG_PASSCODES = 10;
 
+// Any error comes back to the page as a readable message. An uncaught error
+// makes Google answer with an error page the website can't read, which the
+// page can only report as "can't reach the Google script".
 function doPost(e) {
+  try {
+    return handlePost(e);
+  } catch (err) {
+    console.error(err);
+    return reply({ ok: false, error: friendlyError(err) });
+  }
+}
+
+function friendlyError(err) {
+  var text = String((err && err.message) || err);
+  if (/permission/i.test(text) && /UrlFetchApp|external_request/i.test(text)) {
+    return 'The Google script needs permission to send notifications. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
+  }
+  if (/permission/i.test(text) && /Drive/i.test(text)) {
+    return 'The Google script needs permission to save pictures. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
+  }
+  if (/Firebase sign-in failed|private key|Invalid argument: key/i.test(text)) {
+    return 'Firebase didn’t accept FIREBASE_SERVICE_ACCOUNT. Paste the whole private key .json file into that Script Property again, from the first { to the last }. (' + text.slice(0, 160) + ')';
+  }
+  return 'The Google script hit an error: ' + text.slice(0, 300);
+}
+
+function handlePost(e) {
   var p = (e && e.parameter) || {};
 
   // Hidden field that real visitors leave empty; bots tend to fill it in.
@@ -281,6 +316,8 @@ function icsText(r, which) {
   var tz = Session.getScriptTimeZone();
   var stamp = function (d) { return Utilities.formatDate(d, tz, "yyyyMMdd'T'HHmmss"); };
   var text = function (s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); };
+  // A repeating job goes on the calendar as a repeating event.
+  var rule = inspection ? '' : repeatRule(r.repeats, r.repeatUntil);
   var lines = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Mindful Natural Cleaning//Manager//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
     'BEGIN:VEVENT',
@@ -288,6 +325,7 @@ function icsText(r, which) {
     'DTSTAMP:' + Utilities.formatDate(new Date(), 'UTC', "yyyyMMdd'T'HHmmss'Z'"),
     'DTSTART:' + stamp(start),
     'DTEND:' + stamp(end),
+    rule && 'RRULE:' + rule,
     'SUMMARY:' + text(title),
     'LOCATION:' + text(r.address || r.area || ''),
     'DESCRIPTION:' + text(notes),
@@ -296,7 +334,60 @@ function icsText(r, which) {
     'END:VEVENT', 'END:VCALENDAR'
   ];
   // Calendar files wrap long lines at 75 characters, continuing with a space.
-  return lines.map(function (line) { return line.match(/.{1,73}/g).join('\r\n '); }).join('\r\n');
+  return lines.filter(Boolean).map(function (line) { return line.match(/.{1,73}/g).join('\r\n '); }).join('\r\n');
+}
+
+// "biweekly", "2027-03-01" → "FREQ=WEEKLY;INTERVAL=2;UNTIL=20270301T235959".
+function repeatRule(repeats, until) {
+  var freq = { weekly: 'FREQ=WEEKLY', biweekly: 'FREQ=WEEKLY;INTERVAL=2', '4weeks': 'FREQ=WEEKLY;INTERVAL=4', monthly: 'FREQ=MONTHLY' }[repeats];
+  if (!freq) return '';
+  var m = String(until || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return freq + (m ? ';UNTIL=' + m[1] + m[2] + m[3] + 'T235959' : '');
+}
+
+// The date after `d` for a repeat rule, at the same time of day. Monthly keeps
+// the day of the month, moving to the month's last day when it is shorter.
+function nextRepeat(d, repeats) {
+  var days = { weekly: 7, biweekly: 14, '4weeks': 28 }[repeats];
+  if (days) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, d.getHours(), d.getMinutes());
+  var lastDay = new Date(d.getFullYear(), d.getMonth() + 2, 0).getDate();
+  return new Date(d.getFullYear(), d.getMonth() + 1, Math.min(d.getDate(), lastDay), d.getHours(), d.getMinutes());
+}
+
+// "2027-03-01" → that day as a Date; "" → "" (cleared); anything else → null.
+function dayDate(value) {
+  if (!value) return '';
+  var m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+}
+
+// Marking a repeating job done: keeps this visit as a finished copy (so it
+// counts in the Overview) and moves the job on to its next date, which is
+// returned. Returns null when the job doesn't repeat or the repeats have ended,
+// so the job itself is marked done.
+function finishRepeatVisit(tab, row) {
+  var values = tab.getRange(row, 1, 1, REQUESTS.headings.length).getValues()[0];
+  var col = function (heading) { return at(heading) - 1; };
+  var repeats = String(values[col('Repeats')]);
+  var jobAt = values[col('Job at')];
+  if (REPEATS.indexOf(repeats) < 0 || !(jobAt instanceof Date)) return null;
+
+  // Skip any dates already past (for example a visit marked done late).
+  var today = new Date();
+  today.setHours(0, 0, 0, 0);
+  var next = nextRepeat(jobAt, repeats);
+  for (var guard = 0; next < today && guard < 500; guard++) next = nextRepeat(next, repeats);
+  var until = values[col('Repeat until')];
+  if (until instanceof Date && next > new Date(until.getFullYear(), until.getMonth(), until.getDate(), 23, 59)) return null;
+
+  var visit = values.slice();
+  visit[col('Status')] = 'Done';
+  visit[col('ID')] = Utilities.getUuid();
+  visit[col('Repeats')] = '';
+  visit[col('Repeat until')] = '';
+  tab.appendRow(visit);
+  tab.getRange(row, at('Job at')).setValue(next);
+  return next;
 }
 
 // Compares against a passcode in Script Properties (the given property, falling
@@ -348,7 +439,9 @@ function listRequests() {
       quote: String(r['Quote']),
       quoteNotes: String(r['Quote notes']),
       jobAt: local(r['Job at']),
-      jobHours: Number(r['Job hours']) || 2
+      jobHours: Number(r['Job hours']) || 2,
+      repeats: REPEATS.indexOf(String(r['Repeats'])) >= 0 ? String(r['Repeats']) : '',
+      repeatUntil: r['Repeat until'] instanceof Date ? Utilities.formatDate(r['Repeat until'], tz, 'yyyy-MM-dd') : ''
     });
   }
   return list;
@@ -369,6 +462,10 @@ function saveRequestChanges(p) {
     return false;
   });
   if (bad.length) return { ok: false, error: 'That date and time could not be read.' };
+  if ('name' in p && !plainText(p.name, 80)) return { ok: false, error: 'Enter the customer’s name.' };
+  if ('repeats' in p && p.repeats && REPEATS.indexOf(p.repeats) < 0) return { ok: false, error: 'Choose how often the job repeats.' };
+  var until = 'repeatUntil' in p ? dayDate(p.repeatUntil) : undefined;
+  if (until === null) return { ok: false, error: 'The “repeat until” date could not be read.' };
 
   return withLock(function () {
     var tab = requestsTab();
@@ -382,6 +479,12 @@ function saveRequestChanges(p) {
     if ('inspectionAt' in dates) set('Inspection at', dates.inspectionAt);
     if ('jobAt' in dates) set('Job at', dates.jobAt);
     if ('jobHours' in p) set('Job hours', Math.min(Math.max(Number(p.jobHours) || 2, 0.5), 12));
+    if ('repeats' in p) set('Repeats', p.repeats || '');
+    if (until !== undefined) set('Repeat until', until);
+    if (p.status === 'Done') {
+      var next = finishRepeatVisit(tab, row);
+      if (next) return { ok: true, next: Utilities.formatDate(next, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm") };
+    }
     if (p.status) set('Status', p.status);
     return { ok: true };
   });
@@ -394,6 +497,9 @@ function createJob(p) {
   if (!name) return { ok: false, error: 'Enter the customer’s name.' };
   var jobAt = localDate(p.jobAt);
   if (jobAt === null) return { ok: false, error: 'That date and time could not be read.' };
+  var repeats = REPEATS.indexOf(p.repeats) >= 0 ? p.repeats : '';
+  var until = dayDate(p.repeatUntil);
+  if (until === null) return { ok: false, error: 'The “repeat until” date could not be read.' };
 
   var id = Utilities.getUuid();
   withLock(function () {
@@ -411,7 +517,9 @@ function createJob(p) {
       'Quote notes': plainText(p.quoteNotes, 2000),
       'Job at': jobAt,
       'Job hours': Math.min(Math.max(Number(p.jobHours) || 2, 0.5), 12),
-      'ID': id
+      'ID': id,
+      'Repeats': repeats,
+      'Repeat until': repeats ? until : ''
     };
     tab.appendRow(REQUESTS.headings.map(function (h) { return h in record ? record[h] : ''; }));
   });
@@ -925,9 +1033,31 @@ function at(heading) {
   return REQUESTS.headings.indexOf(heading) + 1;
 }
 
+// True when the tab has the current headings. A tab from before repeating jobs
+// (only the first baseColumns headings) gets the newer columns added after its
+// existing ones, so every request already in it is kept.
 function hasCurrentLayout(tab) {
-  var first = tab.getRange(1, 1, 1, REQUESTS.headings.length).getValues()[0];
-  return first.join('|') === REQUESTS.headings.join('|');
+  var base = REQUESTS.baseColumns;
+  var width = Math.min(tab.getMaxColumns(), REQUESTS.headings.length);
+  var first = tab.getRange(1, 1, 1, width).getValues()[0].map(String);
+  if (first.slice(0, base).join('|') !== REQUESTS.headings.slice(0, base).join('|')) return false;
+
+  var extra = REQUESTS.headings.slice(base);
+  var have = first.slice(base);
+  if (extra.every(function (h, i) { return have[i] === h; })) return true;
+  if (have.some(function (h, i) { return h && h !== extra[i]; })) return false; // something else is there: leave it alone
+
+  var missing = REQUESTS.headings.length - tab.getMaxColumns();
+  if (missing > 0) tab.insertColumnsAfter(tab.getMaxColumns(), missing);
+  tab.getRange(1, base + 1, 1, extra.length).setValues([extra]);
+  try {
+    tab.getRange(1, 1).copyFormatToRange(tab, base + 1, base + extra.length, 1, 1);
+    extra.forEach(function (h, i) { tab.setColumnWidth(base + 1 + i, REQUESTS.widths[base + i]); });
+    tab.getRange(2, at('Repeat until'), Math.max(tab.getMaxRows() - 1, 1), 1).setNumberFormat('mmm d, yyyy');
+  } catch (err) {
+    console.error('Could not style the new Requests columns: ' + err);
+  }
+  return true;
 }
 
 // The Requests tab, created and styled the first time it is needed. A tab left
@@ -975,6 +1105,7 @@ function styleRequestsTab(tab) {
     if (WRAPPED_COLUMNS.indexOf(heading) >= 0) body.setWrap(true);
     if (heading === 'Status') body.setFontWeight('bold');
     if (heading === 'Phone') body.setNumberFormat('@');
+    if (heading === 'Repeat until') body.setNumberFormat('mmm d, yyyy').setHorizontalAlignment('left');
   });
   tab.hideColumns(at('ID'));
 }

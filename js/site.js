@@ -253,7 +253,7 @@
             </ul>
           </div>
         </div>
-        <div class="footer__base"><div class="wrap footer__base-in"><span>© ${new Date().getFullYear()} ${esc(data.name)}. All rights reserved.</span><a href="admin.html" rel="nofollow">Staff sign in</a></div></div>
+        <div class="footer__base"><div class="wrap footer__base-in"><span>© ${new Date().getFullYear()} ${esc(data.name)}. All rights reserved.</span><a href="manager.html" rel="nofollow">Staff sign in</a></div></div>
       </footer>`;
     const logo = $('.footer__logo img', host);
     logo.addEventListener('error', () => { $('.footer__logo', host).textContent = data.name; });

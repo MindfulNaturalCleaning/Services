@@ -152,8 +152,10 @@
       await api('login');
       store.set(passcode, $('#login-remember').checked);
       $('#login-passcode').value = '';
-      status.textContent = '';
-      await start();
+      // Signing in always starts on the Quote requests tab, which uses this passcode too.
+      status.textContent = 'Signed in. Opening quote requests…';
+      location.href = 'manager.html';
+      return;
     } catch (err) {
       status.className = 'form__status is-error';
       status.textContent = err.message;
