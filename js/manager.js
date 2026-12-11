@@ -958,6 +958,9 @@
     if (cached && cached.name) $('[data-business]').textContent = cached.name;
   } catch (e) { /* keep the default name */ }
 
+  // Reminder notifications open the page at #calendar.
+  if (location.hash === '#calendar') tab = 'Calendar';
+
   passcode = store.get();
   if (!passcode) {
     passcode = store.get(OTHER_KEY);

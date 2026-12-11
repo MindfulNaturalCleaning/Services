@@ -51,6 +51,17 @@ phone or email), and tapping it opens the quote requests.
   Share > Add to Home Screen, open **Mindful Staff** from the Home Screen,
   sign in, then turn notifications on. **Android:** works straight from Chrome.
 - **Send a test** sends a test to every phone with notifications on.
+- **Each phone chooses its own notifications** (Save notification settings):
+  new quote requests, inspection reminders and cleaning reminders can each be
+  switched on or off, and reminders can come **the day before** at a chosen
+  time, **the morning of** at a chosen time, and/or **shortly before** each
+  visit (30 minutes to 3 hours). Day-before and morning reminders list all
+  that day's visits in one notification; tapping a reminder opens the
+  Calendar. Repeating jobs' later visits are included.
+- Reminders are sent by `sendReminders`, which runs every 15 minutes. The
+  script adds that schedule itself when a phone turns notifications on or
+  saves its settings (it needs the permission from `authorizeAll`). If
+  reminders don't arrive, run `setupReminders` once from the script editor.
 - Phones are listed on the sheet's **Alert Phones** tab. Phones that stop
   accepting notifications are removed automatically. The quote email is still
   sent as before.

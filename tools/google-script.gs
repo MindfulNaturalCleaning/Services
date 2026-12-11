@@ -53,7 +53,17 @@ var PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 // Phones that turned on notifications from the staff page. Notifications carry
 // the customer's name, service and area, never their phone number or email.
 var ALERTS_TAB = 'Alert Phones';
-var ALERTS_HEADINGS = ['Token', 'Device', 'Added', 'Last seen'];
+var ALERTS_HEADINGS = ['Token', 'Device', 'Added', 'Last seen', 'Settings'];
+// What each phone is notified about, kept as JSON in its Settings cell.
+// Reminders cover tomorrow's / today's inspections and cleanings: the day
+// before at dayBeforeHour, the morning of at morningHour, and/or beforeMinutes
+// before each visit.
+var DEFAULT_ALERT_PREFS = {
+  newRequests: true, inspections: true, jobs: true,
+  dayBefore: true, dayBeforeHour: 18,
+  morningOf: false, morningHour: 7,
+  before: false, beforeMinutes: 60
+};
 
 var REVIEWS_TAB = 'Reviews';
 var REVIEW_HEADINGS = ['Date', 'Name', 'Rating', 'Review', 'Show'];
@@ -104,6 +114,9 @@ function friendlyError(err) {
   var text = String((err && err.message) || err);
   if (/permission/i.test(text) && /UrlFetchApp|external_request/i.test(text)) {
     return 'The Google script needs permission to send notifications. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
+  }
+  if (/permission/i.test(text) && /ScriptApp|trigger/i.test(text)) {
+    return 'The Google script needs permission to send reminders. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
   }
   if (/permission/i.test(text) && /Drive/i.test(text)) {
     return 'The Google script needs permission to save pictures. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
@@ -183,7 +196,7 @@ function sendQuote(p) {
   // A notification problem must not turn a delivered request into an error.
   try {
     var summary = [clean(p.service, 80), clean(p.property, 40), clean(p.area, 80)].filter(function (v) { return v; }).join(' · ');
-    var result = sendAlerts([{ title: 'New quote request from ' + name, body: summary || 'Tap to see the details.', url: MANAGER_PAGE_URL }]);
+    var result = sendAlerts([{ title: 'New quote request from ' + name, body: summary || 'Tap to see the details.', url: MANAGER_PAGE_URL }], 'newRequests');
     if (result.error) console.error('Phone notifications not sent: ' + result.error);
   } catch (err) {
     console.error('Could not send the phone notifications: ' + err);
@@ -560,8 +573,9 @@ function adminAction(p) {
     case 'get': return { ok: true, settings: readSettings() };
     case 'save': return saveSettings(p.settings);
     case 'upload': return uploadPicture(p);
-    case 'alerts-config': return alertsConfig();
+    case 'alerts-config': return alertsConfig(p);
     case 'alerts-on': return alertsOn(p);
+    case 'alerts-prefs': return alertsPrefsSave(p);
     case 'alerts-test': return alertsTest();
     default: return { ok: false, error: 'Unknown action.' };
   }
@@ -576,6 +590,7 @@ function authorizeAll() {
   MailApp.getRemainingDailyQuota();
   DriveApp.getRootFolder().getName();
   UrlFetchApp.getRequest('https://oauth2.googleapis.com/token');
+  ScriptApp.getProjectTriggers();
   console.log('All permissions are approved.');
 }
 
@@ -619,11 +634,15 @@ function parseLooseObject(text) {
 
 // What the staff page needs to sign a phone up (all of it is public), or the
 // setup problems when it isn't ready.
-function alertsConfig() {
+function alertsConfig(p) {
   var problems = alertsSetupProblems();
   if (problems.length) return { ok: true, config: null, problems: problems, phones: alertPhoneCount() };
   var config = parseLooseObject(scriptProperty('FIREBASE_WEB_CONFIG'));
+  var token = clean(p && p.token, 4096);
+  var mine = token ? alertPhones().filter(function (phone) { return phone.token === token; })[0] : null;
   return {
+    // This phone's notification settings, when it is signed up.
+    prefs: mine ? mine.prefs : null,
     ok: true,
     config: {
       apiKey: config.apiKey,
@@ -651,11 +670,57 @@ function alertsSetupProblems() {
 function alertsTab() {
   var book = SpreadsheetApp.getActiveSpreadsheet();
   var tab = book.getSheetByName(ALERTS_TAB);
-  if (tab) return tab;
-  tab = book.insertSheet(ALERTS_TAB, book.getSheets().length);
-  tab.getRange(1, 1, 1, ALERTS_HEADINGS.length).setValues([ALERTS_HEADINGS]).setFontWeight('bold');
-  tab.setFrozenRows(1);
+  if (!tab) {
+    tab = book.insertSheet(ALERTS_TAB, book.getSheets().length);
+    tab.setFrozenRows(1);
+  }
+  // Tabs from before notification settings get the Settings heading added.
+  if (String(tab.getRange(1, ALERTS_HEADINGS.length).getValue()) !== ALERTS_HEADINGS[ALERTS_HEADINGS.length - 1]) {
+    tab.getRange(1, 1, 1, ALERTS_HEADINGS.length).setValues([ALERTS_HEADINGS]).setFontWeight('bold');
+  }
   return tab;
+}
+
+// Settings from a phone's Settings cell (or the page), filled out with the
+// defaults and limited to sensible values.
+function alertPrefs(raw) {
+  var given = {};
+  try { given = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {}); } catch (err) { given = {}; }
+  var prefs = {};
+  Object.keys(DEFAULT_ALERT_PREFS).forEach(function (key) {
+    var fallback = DEFAULT_ALERT_PREFS[key];
+    prefs[key] = typeof fallback === 'boolean'
+      ? (key in given ? given[key] === true || given[key] === 'true' : fallback)
+      : (isFinite(Number(given[key])) && given[key] !== '' && given[key] != null ? Number(given[key]) : fallback);
+  });
+  prefs.dayBeforeHour = Math.min(Math.max(Math.round(prefs.dayBeforeHour), 0), 23);
+  prefs.morningHour = Math.min(Math.max(Math.round(prefs.morningHour), 0), 23);
+  prefs.beforeMinutes = Math.min(Math.max(Math.round(prefs.beforeMinutes), 15), 24 * 60);
+  return prefs;
+}
+
+// Every signed-up phone with its settings.
+function alertPhones() {
+  var tab = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ALERTS_TAB);
+  if (!tab || tab.getLastRow() < 2) return [];
+  return tab.getRange(2, 1, tab.getLastRow() - 1, ALERTS_HEADINGS.length).getValues()
+    .filter(function (r) { return String(r[0]).trim(); })
+    .map(function (r) { return { token: String(r[0]).trim(), prefs: alertPrefs(String(r[4] || '')) }; });
+}
+
+function alertsPrefsSave(p) {
+  var token = clean(p.token, 4096);
+  if (!token) return { ok: false, error: 'Turn on notifications for this phone first.' };
+  var prefs = alertPrefs(p.prefs);
+  var saved = withLock(function () {
+    var tab = alertsTab();
+    var row = findRow(tab, 1, token);
+    if (!row) return false;
+    tab.getRange(row, 5).setValue(JSON.stringify(prefs));
+    return true;
+  });
+  if (!saved) return { ok: false, error: 'This phone isn’t signed up any more. Turn notifications on again.' };
+  return { ok: true, prefs: prefs, warning: ensureReminderTrigger() };
 }
 
 function alertPhoneCount() {
@@ -668,15 +733,20 @@ function alertPhoneCount() {
 function alertsOn(p) {
   var token = clean(p.token, 4096);
   if (!token) return { ok: false, error: 'The phone didn’t give an address for notifications. Try again.' };
-  return withLock(function () {
+  var result = withLock(function () {
     var tab = alertsTab();
     var row = findRow(tab, 1, token);
-    if (row) tab.getRange(row, 4).setValue(new Date());
-    else tab.appendRow([token, plainText(p.device, 60), new Date(), new Date()]);
     var old = clean(p.oldToken, 4096);
+    // A phone whose token changed keeps its settings.
+    var oldRow = !row && old && old !== token ? findRow(tab, 1, old) : 0;
+    var prefs = alertPrefs(oldRow ? String(tab.getRange(oldRow, 5).getValue()) : row ? String(tab.getRange(row, 5).getValue()) : '');
+    if (row) tab.getRange(row, 4, 1, 2).setValues([[new Date(), JSON.stringify(prefs)]]);
+    else tab.appendRow([token, plainText(p.device, 60), new Date(), new Date(), JSON.stringify(prefs)]);
     if (old && old !== token) removeAlertTokens([old]);
-    return { ok: true, phones: alertPhoneCount() };
+    return { ok: true, phones: alertPhoneCount(), prefs: prefs };
   });
+  result.warning = ensureReminderTrigger();
+  return result;
 }
 
 function alertsOff(p) {
@@ -745,26 +815,27 @@ function fcmAccessToken(account) {
   return data.access_token;
 }
 
-// Sends each alert ({ title, body, url }) to every phone on the Alert Phones
-// tab, and forgets phones that have turned notifications off.
-function sendAlerts(alerts) {
+// Sends each alert ({ title, body, url }) to the phones on the Alert Phones
+// tab, and forgets phones that have turned notifications off. With a kind
+// ('newRequests'), only phones with that kind switched on get it; an alert
+// with its own `tokens` goes to just those phones.
+function sendAlerts(alerts, kind) {
   var account = parseLooseObject(scriptProperty('FIREBASE_SERVICE_ACCOUNT'));
   if (!account || !account.private_key || !account.client_email || !account.project_id) {
     return { sent: 0, removed: 0, error: 'FIREBASE_SERVICE_ACCOUNT isn’t set.' };
   }
-  var tab = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ALERTS_TAB);
-  if (!tab || tab.getLastRow() < 2) return { sent: 0, removed: 0 };
-  var tokens = tab.getRange(2, 1, tab.getLastRow() - 1, 1).getValues()
-    .map(function (r) { return String(r[0]).trim(); })
-    .filter(function (t) { return t; });
-  if (!tokens.length) return { sent: 0, removed: 0 };
+  var everyone = alertPhones()
+    .filter(function (phone) { return !kind || phone.prefs[kind] !== false; })
+    .map(function (phone) { return phone.token; });
+  var any = alerts.some(function (alert) { return (alert.tokens || everyone).length; });
+  if (!any) return { sent: 0, removed: 0 };
 
   var accessToken = fcmAccessToken(account);
   var url = 'https://fcm.googleapis.com/v1/projects/' + account.project_id + '/messages:send';
   var requests = [];
   var sentTo = [];
   alerts.forEach(function (alert, n) {
-    tokens.forEach(function (token) {
+    (alert.tokens || everyone).forEach(function (token) {
       sentTo.push(token);
       requests.push({
         url: url,
@@ -803,6 +874,128 @@ function sendAlerts(alerts) {
     }
   }
   return { sent: sent, removed: gone.length };
+}
+
+/* ---------- visit reminders ---------- */
+// sendReminders runs every 15 minutes (a time-driven trigger the script adds
+// itself when a phone turns notifications on or saves its settings). Each run
+// looks at the time since the last run and sends every reminder that fell due
+// in it, so a late or missed run catches up and nothing is sent twice.
+
+var REMINDER_TRIGGER = 'sendReminders';
+
+// Adds the 15-minute trigger if it isn't there. Returns a message for the
+// staff page when it can't (the script needs the permission first), else ''.
+function ensureReminderTrigger() {
+  try {
+    var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === REMINDER_TRIGGER; });
+    if (!has) {
+      ScriptApp.newTrigger(REMINDER_TRIGGER).timeBased().everyMinutes(15).create();
+      PropertiesService.getScriptProperties().setProperty('REMINDERS_LAST_RUN', String(Date.now()));
+    }
+    return '';
+  } catch (err) {
+    console.error('Could not add the reminder trigger: ' + err);
+    return 'Reminders need one more permission. In the script editor, choose authorizeAll, click Run and approve it, then deploy a new version.';
+  }
+}
+
+// Run this by hand from the Apps Script editor if reminders aren't arriving:
+// it adds the 15-minute trigger (asking for the permission it needs).
+function setupReminders() {
+  var problem = ensureReminderTrigger();
+  if (problem) throw new Error(problem);
+  console.log('Reminders are set up. They are checked every 15 minutes.');
+}
+
+// Inspections still to happen and booked cleanings (with a repeating job's
+// later visits) that start between from and to.
+function upcomingVisits(from, to) {
+  var visits = [];
+  listRequests().forEach(function (r) {
+    var inspection = r.status === 'Inspection' ? localDate(r.inspectionAt) : null;
+    if (inspection && inspection >= from && inspection <= to) visits.push({ r: r, which: 'inspection', start: inspection });
+    var job = r.status === 'Job' ? localDate(r.jobAt) : null;
+    if (!job) return;
+    var until = dayDate(r.repeatUntil);
+    var last = until ? new Date(until.getFullYear(), until.getMonth(), until.getDate(), 23, 59) : null;
+    for (var i = 0; job && job <= to && i < 400; i++) {
+      if (last && job > last) break;
+      if (job >= from) visits.push({ r: r, which: 'job', start: job });
+      job = REPEATS.indexOf(r.repeats) >= 0 ? nextRepeat(job, r.repeats) : null;
+    }
+  });
+  return visits.sort(function (a, b) { return a.start - b.start; });
+}
+
+function sendReminders() {
+  var props = PropertiesService.getScriptProperties();
+  var now = new Date();
+  // The window since the last run, at most a day (after a long pause, older reminders are skipped).
+  var last = Number(props.getProperty('REMINDERS_LAST_RUN')) || now.getTime() - 15 * 60000;
+  var from = new Date(Math.max(last, now.getTime() - 24 * 3600000));
+  props.setProperty('REMINDERS_LAST_RUN', String(now.getTime()));
+  if (alertsSetupProblems().length) return;
+
+  var phones = alertPhones().filter(function (p) { return p.prefs.inspections || p.prefs.jobs; });
+  if (!phones.length) return;
+
+  var tz = Session.getScriptTimeZone();
+  var due = function (t) { return t > from && t <= now; };
+  var dayStart = function (offset) { return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset); };
+  var clock = function (d) { return Utilities.formatDate(d, tz, 'h:mm a'); };
+  var kindName = function (v) { return v.which === 'job' ? 'Cleaning' : 'Inspection'; };
+  var place = function (r) { return r.address || r.area || ''; };
+  var line = function (v) { return clock(v.start) + ' · ' + kindName(v) + ' · ' + v.r.name + (place(v.r) ? ' · ' + place(v.r) : ''); };
+
+  // Visits from yesterday to three days ahead cover every reminder that can fall due now.
+  var visits = upcomingVisits(dayStart(-1), dayStart(3));
+  var alerts = [];
+
+  phones.forEach(function (phone) {
+    var prefs = phone.prefs;
+    var mine = visits.filter(function (v) { return prefs[v.which === 'job' ? 'jobs' : 'inspections']; });
+    if (!mine.length) return;
+    var onDay = function (day) {
+      var end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+      return mine.filter(function (v) { return v.start >= day && v.start < end; });
+    };
+    var summary = function (label, list) {
+      var title = list.length === 1
+        ? label + ': ' + kindName(list[0]) + ' for ' + list[0].r.name + ' at ' + clock(list[0].start)
+        : label + ': ' + list.length + ' visits';
+      alerts.push({ title: title, body: list.map(line).join('\n'), url: MANAGER_PAGE_URL + '#calendar', tokens: [phone.token] });
+    };
+
+    [0, 1, 2].forEach(function (offset) {
+      var day = dayStart(offset);
+      // The day before, at the chosen hour: tomorrow's visits.
+      var dayBefore = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1, prefs.dayBeforeHour);
+      if (prefs.dayBefore && due(dayBefore) && onDay(day).length) summary('Tomorrow', onDay(day));
+      // The morning of, at the chosen hour: the rest of today's visits.
+      var morning = new Date(day.getFullYear(), day.getMonth(), day.getDate(), prefs.morningHour);
+      var later = onDay(day).filter(function (v) { return v.start >= morning; });
+      if (prefs.morningOf && due(morning) && later.length) summary('Today', later);
+    });
+
+    // Shortly before each visit.
+    if (prefs.before) {
+      mine.forEach(function (v) {
+        if (!due(new Date(v.start.getTime() - prefs.beforeMinutes * 60000))) return;
+        var lead = prefs.beforeMinutes % 60 ? prefs.beforeMinutes + ' minutes' : (prefs.beforeMinutes / 60) + (prefs.beforeMinutes === 60 ? ' hour' : ' hours');
+        alerts.push({
+          title: 'In ' + lead + ': ' + kindName(v) + ' for ' + v.r.name,
+          body: clock(v.start) + (place(v.r) ? ' · ' + place(v.r) : '') + (v.r.phone ? '\n' + v.r.phone : ''),
+          url: MANAGER_PAGE_URL + '#calendar',
+          tokens: [phone.token]
+        });
+      });
+    }
+  });
+
+  if (!alerts.length) return;
+  var result = sendAlerts(alerts);
+  if (result.error) console.error('Reminders not sent: ' + result.error);
 }
 
 // Where each website detail lives: { key: { tab, column } }, column 0 when the

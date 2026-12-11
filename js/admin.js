@@ -551,6 +551,7 @@
   let alertLoaded = false;
   let alertBusy = false;
   let alertMsg = null;   // { text, isError }
+  let alertPrefs = null; // this phone's notification settings from the script
 
   const readKey = (key) => { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } };
   const writeKey = (key, value) => {
@@ -603,6 +604,8 @@
     writeKey(ALERT_TOKEN_KEY, token);
     writeKey(ALERT_CHECKED_KEY, String(Date.now()));
     if (result.phones) alertPhones = result.phones;
+    if (result.prefs) alertPrefs = result.prefs;
+    return result.warning || '';
   }
 
   // Stops notifications on this phone. Used by "Turn off" and by Lock, so a
@@ -620,10 +623,13 @@
     alertMsg = null;
     renderNotify();
     try {
-      const result = await api('alerts-config');
+      const result = await api('alerts-config', { token: readKey(ALERT_TOKEN_KEY) });
       alertSetup = result.config ? { config: result.config, vapidKey: result.vapidKey } : null;
       alertProblems = result.problems || [];
       alertPhones = result.phones || 0;
+      alertPrefs = result.prefs || null;
+      // The script no longer has this phone (for example removed from the sheet): start again.
+      if (alertSetup && alertsOnHere() && !alertPrefs) writeKey(ALERT_TOKEN_KEY, '');
     } catch (err) {
       alertSetup = null;
       alertProblems = [];
@@ -674,8 +680,10 @@
       body = '<p class="adm-empty">Notifications are blocked for this site. Allow them in your phone’s settings (Settings › Notifications › Mindful Staff on iPhone, or the site settings in Chrome), then reload this page.</p>';
     } else if (alertsOnHere()) {
       body = `<p class="adm-on">${CHECK}Notifications are on for this phone.</p>` +
+        prefsForm(alertPrefs || {}) +
         '<div class="adm-notify__btns">' +
-        `<button type="button" class="btn btn--primary" data-alerts="test"${dis}>Send a test</button>` +
+        `<button type="button" class="btn btn--primary" data-alerts="save-prefs"${dis}>Save notification settings</button>` +
+        `<button type="button" class="btn btn--ghost" data-alerts="test"${dis}>Send a test</button>` +
         `<button type="button" class="btn btn--ghost" data-alerts="off"${dis}>Turn off for this phone</button></div>`;
     } else {
       body = `<button type="button" class="btn btn--primary" data-alerts="on"${dis}>Turn on notifications for this phone</button>`;
@@ -688,13 +696,53 @@
     el.innerHTML = head + intro + body + msg + count;
   }
 
+  // This phone's settings: which kinds of notification, and when to be reminded.
+  const hourLabel = (h) => new Date(2000, 0, 1, h).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const hourOptions = (selected) => Array.from({ length: 19 }, (_, i) => i + 5)
+    .map((h) => `<option value="${h}"${h === selected ? ' selected' : ''}>${hourLabel(h)}</option>`).join('');
+  const LEADS = [[30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [180, '3 hours']];
+
+  function prefsForm(p) {
+    const on = (key, fallback) => ((key in p ? p[key] : fallback) ? ' checked' : '');
+    const toggle = (key, fallback, label) =>
+      `<label class="adm-toggle" for="pref-${key}"><input type="checkbox" id="pref-${key}"${on(key, fallback)}><span>${label}</span></label>`;
+    return `<fieldset class="adm-prefs">
+        <legend>Notify this phone about</legend>
+        ${toggle('newRequests', true, 'New quote requests')}
+        ${toggle('inspections', true, 'Inspection reminders')}
+        ${toggle('jobs', true, 'Cleaning reminders')}
+      </fieldset>
+      <fieldset class="adm-prefs">
+        <legend>When to remind me about inspections and cleanings</legend>
+        <div class="adm-when">${toggle('dayBefore', true, 'The day before, at')}
+          <select id="pref-dayBeforeHour" aria-label="Time for the day-before reminder">${hourOptions(p.dayBeforeHour ?? 18)}</select></div>
+        <div class="adm-when">${toggle('morningOf', false, 'The morning of, at')}
+          <select id="pref-morningHour" aria-label="Time for the morning-of reminder">${hourOptions(p.morningHour ?? 7)}</select></div>
+        <div class="adm-when">${toggle('before', false, 'Shortly before each visit:')}
+          <select id="pref-beforeMinutes" aria-label="How long before each visit">${LEADS.map(([m, label]) =>
+            `<option value="${m}"${m === (p.beforeMinutes ?? 60) ? ' selected' : ''}>${label} before</option>`).join('')}</select></div>
+        <small class="adm-hint">The day-before and morning reminders list all that day’s visits in one notification. Reminders are checked every 15 minutes, so they can arrive up to 15 minutes after the time picked.</small>
+      </fieldset>`;
+  }
+
+  function readPrefs() {
+    const checked = (key) => !!$(`#pref-${key}`)?.checked;
+    const number = (key) => Number($(`#pref-${key}`)?.value);
+    return {
+      newRequests: checked('newRequests'), inspections: checked('inspections'), jobs: checked('jobs'),
+      dayBefore: checked('dayBefore'), dayBeforeHour: number('dayBeforeHour'),
+      morningOf: checked('morningOf'), morningHour: number('morningHour'),
+      before: checked('before'), beforeMinutes: number('beforeMinutes')
+    };
+  }
+
   async function alertsWork(done, fn) {
     alertBusy = true;
     alertMsg = { text: 'Working…' };
     renderNotify();
     try {
-      await fn();
-      alertMsg = { text: done };
+      const warning = await fn();
+      alertMsg = typeof warning === 'string' && warning ? { text: warning, isError: true } : { text: done };
     } catch (err) {
       alertMsg = { text: err.message || 'That didn’t work. Try again.', isError: true };
     }
@@ -723,7 +771,16 @@
         renderNotify();
         return;
       }
-      return alertsWork('Notifications are on for this phone. Tap Send a test to check.', signUpPhone);
+      return alertsWork('Notifications are on for this phone. Choose what you want below, then tap Send a test to check.', signUpPhone);
+    }
+
+    if (action === 'save-prefs') {
+      const prefs = readPrefs();
+      return alertsWork('Notification settings saved for this phone.', async () => {
+        const result = await api('alerts-prefs', { token: readKey(ALERT_TOKEN_KEY), prefs: JSON.stringify(prefs) });
+        alertPrefs = result.prefs || prefs;
+        return result.warning || '';
+      });
     }
 
     if (action === 'test') {
